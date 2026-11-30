@@ -247,7 +247,7 @@ test("the relayed summary keeps line breaks, drops control characters and says w
   const exact = await send("write", "y".repeat(1200));
   assert.equal(exact.summary, "y".repeat(1200));
 
-  assert.equal(asked.length, 3);
+  assert.equal(asked.length, 4);
   assert.ok(records.every((record) => record.value === "allow"));
 });
 
