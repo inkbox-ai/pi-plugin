@@ -79,6 +79,9 @@ export function unitFile(node, bin, home) {
     "ExecStart=" + [node, bin, "service-run", home].map(unitQuote).join(" "),
     "Restart=on-failure",
     "RestartSec=5",
+    // Back off when the gateway keeps failing, for example on a revoked key.
+    "RestartSteps=6",
+    "RestartMaxDelaySec=300",
     "[Install]",
     "WantedBy=default.target",
     "",
@@ -108,7 +111,7 @@ function invoke(bin, args, requireSuccess = true) {
       "Service manager failed: " +
         bin +
         " " +
-        args[0] +
+        args.filter((arg) => !arg.startsWith("-"))[0] +
         ". A logged-in user service session is required; use inkbox-pi run otherwise.",
     );
   return result;
@@ -213,10 +216,15 @@ export function servicePiCommand(paths) {
 function saveServiceSettings(config) {
   const { home, ...runtime } = config;
   const baseline = loadConfig({ INKBOX_PI_HOME: home });
+  // A value the saved profile has and this service must not is kept as null,
+  // so that it is not taken from the profile again when the service starts.
   const overrides = Object.fromEntries(
-    Object.entries(runtime).filter(
-      ([key, value]) => JSON.stringify(value) !== JSON.stringify(baseline[key]),
-    ),
+    Object.entries(runtime)
+      .filter(
+        ([key, value]) =>
+          JSON.stringify(value) !== JSON.stringify(baseline[key]),
+      )
+      .map(([key, value]) => [key, value === undefined ? null : value]),
   );
   // A service with no saved profile still needs a stable working directory.
   overrides.projectDirectory = config.projectDirectory;
@@ -271,7 +279,19 @@ export async function service(action, config) {
     if (starting) {
       write(files.unit, unitFile(nodeExecutable, entry, config.home));
       systemctl("daemon-reload");
-      if (action === "install") systemctl("enable", files.name);
+      if (action === "install") {
+        systemctl("enable", files.name);
+        // Without lingering, a user service stops when the last login ends.
+        const linger = invoke(
+          "loginctl",
+          ["show-user", String(process.getuid()), "-p", "Linger", "--value"],
+          false,
+        );
+        if (linger.status === 0 && linger.stdout.trim() === "no")
+          console.log(
+            "The gateway will stop when you log out of this machine. To keep it running, run: loginctl enable-linger",
+          );
+      }
       systemctl(action === "start" ? "start" : "restart", files.name);
     } else if (existsSync(files.unit)) {
       if (action === "stop") systemctl("stop", files.name);
@@ -310,7 +330,11 @@ export async function service(action, config) {
       await delay(400);
     }
     throw problem(
-      "Service requested but gateway not ready. Check inkbox-pi status and the service log.",
+      "Service requested but gateway not ready. Check inkbox-pi status and the service log: " +
+        (process.platform === "linux"
+          ? "journalctl --user -u " + files.name
+          : path.join(config.home, "gateway.log")) +
+        ".",
     );
   }
 }

@@ -51,6 +51,24 @@ test("a leading approval answer drops the quoted question after it", () => {
   assert.equal(mailControl("1\n> Permission needed: run the command: ls"), "1");
 });
 
+test("a quote attribution wrapped onto a second line is dropped with the quote", () => {
+  const wrapped = [
+    "On Mon, 5 Jan 2026 at 10:00, A Long Agent Name",
+    "<a-long-agent-handle@example.com> wrote:",
+    "> Permission needed: run the command: npm test",
+  ].join("\n");
+  assert.equal(mailControl("1\n\n" + wrapped), "1");
+  assert.equal(mailControl("/stop\n\n" + wrapped), "/stop");
+  // A line the author wrote above a one-line attribution is theirs.
+  assert.equal(
+    mailControl("1\nOn it\nOn Mon, Agent wrote:\n> earlier"),
+    "1\nOn it",
+  );
+  // Without a quote after it, the same words are ordinary text.
+  const unquoted = "/stop\nOn Monday the build\nbroke, as I wrote:";
+  assert.equal(mailControl(unquoted), unquoted);
+});
+
 test("text the author wrote after a command is never discarded", () => {
   assert.equal(
     mailControl("/stop\nand then email me the logs"),

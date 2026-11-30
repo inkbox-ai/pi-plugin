@@ -91,7 +91,12 @@ export function createPermissions() {
     if (signal.aborted) return "reject";
     if (remembered(session, actor)?.has(key)) return "once";
     const decision = Promise.withResolvers();
-    const open = { actor, delivered: false, resolve: decision.resolve };
+    const open = {
+      actor,
+      delivered: false,
+      mention: Boolean(request.mention),
+      resolve: decision.resolve,
+    };
     const timer = setTimeout(
       () => decision.resolve("timeout"),
       request.timeoutMs,
@@ -149,10 +154,12 @@ export function createPermissions() {
      * Offer an incoming message to the open question for its conversation.
      * @returns {"answered" | "declined" | null} "declined" means the message is
      * not an answer; the question is closed and the message is ordinary work.
+     * A question that asked for a mention is left open by a message without one.
      */
-    answer(conversation, actor, text) {
+    answer(conversation, actor, text, { mentioned = true } = {}) {
       const open = pending.get(conversation);
       if (!open || !open.delivered || open.actor !== actor) return null;
+      if (open.mention && !mentioned) return null;
       const decision = parsePermissionReply(text);
       pending.delete(conversation);
       open.resolve(decision ?? "reject");

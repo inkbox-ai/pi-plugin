@@ -37,6 +37,9 @@ export interface RegisteredTool {
     execute(
       args: any,
       ctx: ToolContext,
-    ): Promise<string | { title?: string; output: string }>;
+    ): Promise<
+      | string
+      | { title?: string; output: string; details?: Record<string, unknown> }
+    >;
   };
 }

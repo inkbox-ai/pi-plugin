@@ -153,6 +153,11 @@ export function sendSmsTools(deps: ToolDeps): RegisteredTool[] {
               );
             }
             const identity = await runtime.getIdentity();
+            // Local files are uploaded through the iMessage media store.
+            if (args.mediaPaths?.length && !identity.imessageEnabled)
+              throw new Error(
+                "Sending a local file by text needs iMessage enabled on this identity. Pass a public `mediaUrls` link instead, or enable iMessage.",
+              );
             // Uploaded local files lead, then any caller-supplied URLs.
             const uploaded = args.mediaPaths?.length
               ? await uploadLocalMedia(identity, args.mediaPaths, { directory: ctx.directory, beforeUpload: () => ctx.abort?.throwIfAborted() })

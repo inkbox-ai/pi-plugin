@@ -8,6 +8,7 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { problem } from "./errors.js";
 
 export function configHome(env = process.env) {
   return path.resolve(
@@ -21,11 +22,11 @@ export function readProfile(home) {
       readFileSync(path.join(home, "config.json"), "utf8"),
     );
     if (!value || Array.isArray(value) || typeof value !== "object")
-      throw new Error("Invalid profile");
+      throw problem("Invalid profile");
     return value;
   } catch (error) {
     if (error.code === "ENOENT") return {};
-    throw new Error(
+    throw problem(
       "Cannot read Inkbox Pi config.json. Check the file and its permissions.",
     );
   }
@@ -59,7 +60,7 @@ export function normalizeOrigin(url) {
     parsed.search ||
     parsed.hash
   ) {
-    throw new Error("Use an HTTPS API origin (or a loopback HTTP origin).");
+    throw problem("Use an HTTPS API origin (or a loopback HTTP origin).");
   }
   return parsed.origin;
 }
@@ -155,7 +156,7 @@ export function loadConfig(env = process.env) {
     port > 65535 ||
     (publicUrl && port === 0)
   ) {
-    throw new Error(
+    throw problem(
       "Invalid INKBOX_PI_PORT. A fixed port is required with a public URL.",
     );
   }
@@ -169,14 +170,28 @@ export function loadConfig(env = process.env) {
             .map((s) => s.trim())
             .filter(Boolean);
     if (!Array.isArray(list) || list.some((v) => typeof v !== "string"))
-      throw new Error("Expected a list of strings for " + field);
+      throw problem("Expected a list of strings for " + field + ".");
     return list;
   }
-  const slackSetting =
-    env.INKBOX_SLACK_ENABLED ?? (sameIdentity && saved.slackEnabled) ?? false;
-  if (![true, false, "true", "false"].includes(slackSetting))
-    throw new Error("Choose true or false for slackEnabled.");
-  const slackEnabled = slackSetting === true || slackSetting === "true";
+  // An empty variable is unset. Saved values belong to the saved identity.
+  function flag(name, field, fallback) {
+    const value =
+      (env[name] === "" ? undefined : env[name]) ??
+      (sameIdentity ? saved[field] : undefined) ??
+      fallback;
+    if (value === true || value === false) return value;
+    const text = String(value).trim().toLowerCase();
+    if (text === "true") return true;
+    if (text === "false") return false;
+    throw problem(
+      "Choose true or false for " +
+        field +
+        " (" +
+        name +
+        " in the environment).",
+    );
+  }
+  const slackEnabled = flag("INKBOX_SLACK_ENABLED", "slackEnabled", false);
   const groupReplyMode =
     env.INKBOX_GROUP_REPLY_MODE ||
     (sameIdentity && saved.groupReplyMode) ||
@@ -186,28 +201,16 @@ export function loadConfig(env = process.env) {
     (sameIdentity && saved.companionResponseMode) ||
     "safe";
   if (!["auto", "mention"].includes(groupReplyMode))
-    throw new Error("Choose auto or mention for groupReplyMode.");
+    throw problem(
+      "Choose auto or mention for groupReplyMode (INKBOX_GROUP_REPLY_MODE).",
+    );
   if (!["safe", "relaxed"].includes(companionResponseMode))
-    throw new Error("Choose safe or relaxed for companionResponseMode.");
-  const memoriesSetting =
-    env.INKBOX_CONTACT_MEMORIES_ENABLED ??
-    (sameIdentity ? saved.contactMemories : undefined) ??
-    true;
-  if (![true, false, "true", "false"].includes(memoriesSetting))
-    throw new Error("Choose true or false for contactMemories.");
-  const trustSetting =
-    env.INKBOX_PI_AUTO_APPROVE_INKBOX_TOOLS ??
-    (sameIdentity ? saved.autoApproveInkboxTools : undefined) ??
-    false;
-  if (![true, false, "true", "false"].includes(trustSetting))
-    throw new Error("Choose true or false for autoApproveInkboxTools.");
-  const yoloSetting =
-    env.INKBOX_PI_YOLO ?? (sameIdentity ? saved.yolo : undefined) ?? false;
-  if (![true, false, "true", "false"].includes(yoloSetting))
-    throw new Error("Choose true or false for yolo.");
+    throw problem(
+      "Choose safe or relaxed for companionResponseMode (INKBOX_COMPANION_RESPONSE_MODE).",
+    );
   const permissionTimeoutS = Number(
-    env.INKBOX_PERMISSION_TIMEOUT_S ||
-      (sameIdentity && saved.permissionTimeoutS) ||
+    (env.INKBOX_PERMISSION_TIMEOUT_S || undefined) ??
+      (sameIdentity ? saved.permissionTimeoutS : undefined) ??
       600,
   );
   if (
@@ -215,7 +218,9 @@ export function loadConfig(env = process.env) {
     permissionTimeoutS < 10 ||
     permissionTimeoutS > 1500
   )
-    throw new Error("permissionTimeoutS must be between 10 and 1500 seconds.");
+    throw problem(
+      "permissionTimeoutS (INKBOX_PERMISSION_TIMEOUT_S) must be between 10 and 1500 seconds.",
+    );
   return {
     home,
     baseUrl,
@@ -225,12 +230,20 @@ export function loadConfig(env = process.env) {
     groupReplyMode,
     companionResponseMode,
     slackEnabled,
-    contactMemories: memoriesSetting === true || memoriesSetting === "true",
+    contactMemories: flag(
+      "INKBOX_CONTACT_MEMORIES_ENABLED",
+      "contactMemories",
+      true,
+    ),
     permissionTimeoutS,
     // Run Inkbox tools without the per-call question. Pi's own tools still ask.
-    autoApproveInkboxTools: trustSetting === true || trustSetting === "true",
+    autoApproveInkboxTools: flag(
+      "INKBOX_PI_AUTO_APPROVE_INKBOX_TOOLS",
+      "autoApproveInkboxTools",
+      false,
+    ),
     // Run every tool in a messaging turn without asking anyone.
-    yolo: yoloSetting === true || yoloSetting === "true",
+    yolo: flag("INKBOX_PI_YOLO", "yolo", false),
     // Pi tools that run in a messaging turn without asking the conversation.
     autoAllowedTools:
       env.INKBOX_PI_AUTO_ALLOWED_TOOLS === undefined &&

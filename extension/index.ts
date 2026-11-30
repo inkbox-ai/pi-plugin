@@ -4,6 +4,7 @@ import { z } from "zod";
 import { loadConfig } from "../cli/config.js";
 import { createInkboxRuntime } from "./client.ts";
 import { createVaultRuntime } from "./vault.ts";
+import { assertSafeIds, boundedOutput, sendsLocalFile } from "./ids.ts";
 import { isToolEnabled } from "./selection.js";
 import { a2aTools } from "./tools/a2a.ts";
 import { accessTools } from "./tools/access.ts";
@@ -60,6 +61,8 @@ export function registerInkbox(
       request: { title: string; message: string; patterns?: string[] },
       signal?: AbortSignal,
     ): Promise<boolean>;
+    /** False in a turn with nobody to approve sending a file from this machine. */
+    localFiles?: boolean;
   },
 ) {
   const runtime = createInkboxRuntime(config);
@@ -109,9 +112,7 @@ export function registerInkbox(
         (config as { signingKeyConfigured?: boolean }).signingKeyConfigured,
     ),
     outboundApproval: deps.config.outbound.approval,
-    inkboxToolsAutoApproved: Boolean(
-      config.autoApproveInkboxTools || config.yolo,
-    ),
+    inkboxToolsAutoApproved: Boolean(config.autoApproveInkboxTools),
     yolo: Boolean(config.yolo),
     enabledTools: tools
       .filter((t) => isToolEnabled(t, enabled, disabled))
@@ -141,7 +142,8 @@ export function registerInkbox(
         description:
           "Show this agent's live Inkbox identity: handle, email address, SMS number, iMessage and WhatsApp numbers, and which channels are enabled.",
         execute: async () => {
-          const identity = await runtime.getIdentity();
+          // Read again so a number added since this session started shows up.
+          const identity = await (await runtime.getIdentity()).refresh();
           const imessageNumber = identity.imessageNumber?.number ?? null;
           return JSON.stringify({
             id: identity.id,
@@ -198,7 +200,12 @@ export function registerInkbox(
       >[0]["parameters"],
       async execute(callId, args, signal, _onUpdate, ctx) {
         signal?.throwIfAborted();
-        const parsed = schema.parse(args);
+        const parsed = schema.parse(args) as Record<string, unknown>;
+        assertSafeIds(parsed);
+        if (gateway?.localFiles === false && sendsLocalFile(parsed))
+          throw new Error(
+            "A file from this machine cannot be sent in a turn with nobody to approve it.",
+          );
         const result = await tool.definition.execute(parsed, {
           callId,
           sessionID: ctx.sessionManager.getSessionId(),
@@ -207,7 +214,6 @@ export function registerInkbox(
           confirm: async (title, message, patterns) =>
             // The operator chose to trust Inkbox tools; recipient rules still apply.
             config.autoApproveInkboxTools === true ||
-            config.yolo === true ||
             (gateway
               ? gateway.confirm(ctx, { title, message, patterns }, signal)
               : ctx.hasUI && (await ctx.ui.confirm(title, message, { signal }))),
@@ -216,10 +222,12 @@ export function registerInkbox(
           content: [
             {
               type: "text",
-              text: typeof result === "string" ? result : result.output,
+              text: boundedOutput(
+                typeof result === "string" ? result : result.output,
+              ),
             },
           ],
-          details: undefined,
+          details: typeof result === "string" ? undefined : result.details,
         };
       },
     });

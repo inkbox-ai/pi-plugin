@@ -29,6 +29,7 @@ export default function gatewayTurn(pi: ExtensionAPI) {
   delete process.env.INKBOX_PI_TURN;
   const turn = JSON.parse(raw) as {
     context: string;
+    attended: boolean;
     autoAllowedTools: string[];
     profile: Parameters<typeof registerInkbox>[1] | null;
   };
@@ -44,6 +45,8 @@ export default function gatewayTurn(pi: ExtensionAPI) {
 
   if (turn.profile) {
     registerInkbox(pi, turn.profile, {
+      // Reading a file to send it is file access, which needs someone to ask.
+      localFiles: turn.attended,
       confirm: (ctx, request, signal) =>
         ask(
           ctx.ui,

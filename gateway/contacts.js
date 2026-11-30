@@ -65,7 +65,7 @@ function summarize(contact) {
   };
 }
 
-/** Address-book lookup by exact email or phone. Misses and failures are cached too. */
+/** Address-book lookup by exact email or phone. Matches and misses are cached. */
 export function createContactResolver(client, now = Date.now) {
   const cache = new Map();
   return async function resolveContact(address) {
@@ -81,7 +81,9 @@ export function createContactResolver(client, now = Date.now) {
       if (Array.isArray(matches) && matches.length === 1 && matches[0]?.id)
         value = summarize(matches[0]);
     } catch {
-      // An address-book failure must never drop the message.
+      // An address-book failure must never drop the message, and must not
+      // be remembered as "no such contact" for the next one.
+      return null;
     }
     cache.delete(key);
     cache.set(key, { value, expires: now() + TTL_MS });

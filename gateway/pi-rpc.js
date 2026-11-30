@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export const PERMISSION_TITLE = "Inkbox permission";
 const SUMMARY_LIMIT = 1200;
 
@@ -10,6 +12,13 @@ const printable = (text) =>
       " ",
     )
     .trim();
+
+// The whole key decides what an "always" covers. A long one is shortened
+// with a digest of all of it, so two long keys never share a grant.
+const boundedKey = (key) =>
+  key.length <= 500
+    ? key
+    : key.slice(0, 436) + createHash("sha256").update(key).digest("hex");
 
 export function permissionRequest(key, summary) {
   return JSON.stringify({ key, summary });
@@ -46,7 +55,7 @@ export function createTurnRpc(stdin, signal, askPermission) {
       const hidden = summary.length - SUMMARY_LIMIT;
       const answer = await askPermission(
         {
-          key: request.key.slice(0, 500),
+          key: boundedKey(request.key),
           summary:
             hidden > 0
               ? summary.slice(0, SUMMARY_LIMIT) +

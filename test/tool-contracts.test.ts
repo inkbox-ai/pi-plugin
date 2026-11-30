@@ -144,3 +144,95 @@ test("WhatsApp reactions check the owned target and its current audience", async
   }
   assert.equal(writes,2);
 });
+
+test("checking an A2A task is approved like sending one, and stays inside the recipient list", async () => {
+  const { a2aTools } = await import("../extension/tools/a2a.ts");
+  const fetched = [];
+  const a2a = {
+    fetchCard: async (url) => {
+      fetched.push(url);
+      return { rpcUrl: url };
+    },
+    getTask: async () => ({ id: "task", state: "working" }),
+  };
+  const runtime = { getIdentity: async () => ({ a2aClient: () => a2a }) };
+  const check = (config) =>
+    a2aTools({ runtime, config }).find((t) => t.name === "inkbox_a2a_check");
+  const args = { cardUrl: "https://example.test/card", taskId: "task" };
+  const asked = [];
+  await check(ask).definition.execute(args, {
+    ...ctx,
+    confirm: async (title, _message, patterns) => {
+      asked.push([title, patterns]);
+      return true;
+    },
+  });
+  assert.deepEqual(asked, [["inkbox_a2a_check", [args.cardUrl]]]);
+  assert.deepEqual(fetched, [args.cardUrl]);
+  await assert.rejects(
+    check(ask).definition.execute(args, { ...ctx, confirm: async () => false }),
+    /not approved/,
+  );
+  const listed = {
+    outbound: { approval: "allowlist", allowedRecipients: ["https://other.test/card"] },
+  };
+  await assert.rejects(check(listed).definition.execute(args, ctx), /allowlist/);
+  assert.equal(fetched.length, 1);
+});
+
+test("WhatsApp read receipts and uploads follow the send approval setting", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "inkbox-pi-whatsapp-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "photo.png"), "image");
+  const member = "+12025550101";
+  const marked = [], uploads = [];
+  const identity = {
+    id: "identity",
+    getWhatsAppConversation: async (id) => ({
+      id, agentIdentityId: "identity", participants: [member], isGroup: false,
+      unresolvedParticipantCount: 0, remoteNumber: member, localNumber: null,
+    }),
+    markWhatsAppRead: async (...args) => { marked.push(args); return { updatedCount: 1 }; },
+    uploadWhatsAppMedia: async (options) => { uploads.push(options); return { id: "media-1" }; },
+  };
+  const tools = (approval, allowedRecipients = []) =>
+    whatsappTools({ runtime: { getIdentity: async () => identity }, config: { outbound: { approval, allowedRecipients } } });
+  const tool = (name, ...config) => tools(...config).find((t) => t.name === name);
+
+  // A read receipt is visible to the other person, so it asks like a send.
+  const read = { conversationId: "chat", throughMessageId: "message" };
+  const asked = [];
+  await assert.rejects(
+    tool("inkbox_mark_whatsapp_read", "ask").definition.execute(read, {
+      ...ctx,
+      confirm: async (title, _message, patterns) => { asked.push([title, patterns]); return false; },
+    }),
+    /not approved/,
+  );
+  assert.deepEqual(asked, [["inkbox_mark_whatsapp_read", [member]]]);
+  assert.deepEqual(marked, []);
+  await tool("inkbox_mark_whatsapp_read", "ask").definition.execute(read, ctx);
+  assert.deepEqual(marked, [["chat", "message"]]);
+  await assert.rejects(
+    tool("inkbox_mark_whatsapp_read", "ask", ["+12025550199"]).definition.execute(read, ctx),
+    /allowlist/,
+  );
+
+  // An upload asks only when sends ask, and "always" covers that one file.
+  const upload = { mediaPath: "photo.png", recipientNumber: member };
+  const patterns = [];
+  await tool("inkbox_upload_whatsapp_media", "ask").definition.execute(upload, {
+    ...ctx, directory,
+    confirm: async (_title, _message, covered) => { patterns.push(covered); return true; },
+  });
+  assert.equal(patterns.length, 1);
+  assert.match(patterns[0][0], /photo\.png$/);
+  await tool("inkbox_upload_whatsapp_media", "auto").definition.execute(upload, {
+    ...ctx, directory, confirm: async () => assert.fail("Unexpected question"),
+  });
+  assert.equal(uploads.length, 2);
+  assert.deepEqual(
+    uploads.map((options) => [options.filename, options.recipientNumber]),
+    [["photo.png", member], ["photo.png", member]],
+  );
+});

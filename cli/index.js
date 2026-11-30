@@ -178,10 +178,17 @@ export async function main(argv) {
         "Profile identity changed. Run inkbox-pi restart to select the new profile.",
       );
     }
+    // A setting cleared for this service is saved as null.
+    const overrides = Object.fromEntries(
+      Object.entries(settings.overrides).map(([key, value]) => [
+        key,
+        value === null ? undefined : value,
+      ]),
+    );
     return foreground(
       {
         ...baseline,
-        ...settings.overrides,
+        ...overrides,
         ...(settings.piPaths
           ? { piBin: servicePiCommand(settings.piPaths) }
           : {}),
@@ -263,20 +270,36 @@ export async function main(argv) {
         INKBOX_SIGNING_KEY: "",
       });
       let started = false;
+      // A gateway that is already running keeps its old settings until restarted.
+      let running = false;
+      try {
+        running = serviceStatus(saved).running === true;
+      } catch {
+        // No service manager here; the gateway can still be run in the foreground.
+      }
       if (
         values["start-gateway"] ||
         (io &&
-          (await io.confirm("Start the gateway and keep it running at login?")))
+          (await io.confirm(
+            running
+              ? "Restart the gateway now to apply these settings?"
+              : "Start the gateway and keep it running at login?",
+            true,
+          )))
       ) {
         await service(io ? "install" : "restart", saved);
         started = true;
-      }
+      } else if (io && running)
+        console.log(
+          "The gateway is still running with its previous settings. Run inkbox-pi restart to apply these.",
+        );
       if (!io)
         console.log(
           JSON.stringify({
             status: "configured",
             identity: selected.identity,
             gatewayStarted: started,
+            ...(running && !started ? { gatewayRestartNeeded: true } : {}),
           }),
         );
       return 0;

@@ -53,7 +53,7 @@ const specs = [
   {
     name: "send_message",
     description:
-      "Send an explicitly requested Slack message. Ordinary responses are automatic. Reuse idempotencyKey for retries of the same send. Inspect sending/unknown outcomes with get_action; never blindly resend.",
+      "Send an explicitly requested Slack message. In a gateway turn the final answer is delivered automatically; do not also send it with this tool. Reuse idempotencyKey for retries of the same send. Inspect sending/unknown outcomes with get_action; never blindly resend.",
     args: {
       connectionId: text,
       conversationId: text,

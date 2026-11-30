@@ -196,6 +196,60 @@ test("Slack reconnect cannot send an answer generated for the old connection", a
   conn.generation++;
   await assert.rejects(sendReply(route, "late", "key", client, id), /changed/);
 });
+test("an email whose reply would go to someone other than its sender is not a private conversation", async () => {
+  const agent = (to) => ({
+    ...id,
+    mailbox: { id: "box", emailAddress: "agent@example.com" },
+    getMessage: async () => ({
+      id: "mail",
+      threadId: "thread",
+      direction: "inbound",
+      mailboxId: "box",
+      fromAddress: "sender@example.com",
+      bodyText: "complete message",
+      replyAllRecipients: { to, cc: [] },
+    }),
+  });
+  const route = (allowedSenders = []) =>
+    parseRoute(
+      {
+        id: "evt",
+        event_type: "message.received",
+        data: {
+          contacts: [
+            { id: "contact-1", bucket: "from", address: "sender@example.com" },
+          ],
+          message: {
+            id: "mail",
+            direction: "inbound",
+            mailbox_id: "box",
+            thread_id: "thread",
+            from_address: "sender@example.com",
+            to_addresses: ["agent@example.com"],
+            snippet: "teaser",
+          },
+        },
+      },
+      agent([]),
+      allowedSenders,
+    );
+  const direct = route();
+  assert.equal(direct.person, "contact-1");
+  assert(await beforeTurn(direct, {}, agent(["sender@example.com"])));
+  assert.equal(direct.group, false);
+  // The message asks for its answer to go elsewhere: it is handled as a
+  // group, which does not share the sender's own session.
+  const redirected = route();
+  assert(await beforeTurn(redirected, {}, agent(["elsewhere@example.com"])));
+  assert.equal(redirected.group, true);
+  // With a sender list, an answer goes only to listed senders.
+  const listed = route(["sender@example.com"]);
+  assert.equal(
+    await beforeTurn(listed, {}, agent(["elsewhere@example.com"])),
+    false,
+  );
+});
+
 test("email uses the full verified body; iMessage cannot reply across threads", async () => {
   const event = {
     id: "evt",

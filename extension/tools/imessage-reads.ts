@@ -39,7 +39,7 @@ const listIMessageAssignmentsArgs = {
 const sendIMessageReactionArgs = {
   messageId: z.string().describe("UUID of the iMessage being reacted to."),
   reaction: z
-    .enum(["love", "like", "dislike", "laugh", "emphasize", "question"])
+    .enum(["love", "like", "dislike", "laugh", "emphasize", "question", "eyes"])
     .describe("Tapback kind."),
   partIndex: z
     .number()
@@ -146,6 +146,7 @@ export function imessageReadTools(deps: ToolDeps): RegisteredTool[] {
           return runTool(async () => {
             const identity = await runtime.getIdentity();
             const convos = await identity.listIMessageConversations({
+              includeGroups: true,
               limit: args.limit ?? 25,
               offset: args.offset ?? 0,
             });

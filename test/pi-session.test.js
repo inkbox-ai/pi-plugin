@@ -1088,7 +1088,7 @@ for (const [answer, approved] of [
       assert.equal(question.conversationId, "owners-chat");
       assert.ok(
         question.text.startsWith(
-          "Permission needed: use inkbox_send_email: Send email to release@example.test",
+          "Permission needed: use inkbox_send_email: To release@example.test\n",
         ),
         question.text,
       );

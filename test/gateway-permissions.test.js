@@ -90,15 +90,16 @@ async function gateway(
       identity,
       client,
       logger: { error() {} },
-      async turn(_config, route, file, signal, askPermission) {
+      async turn(_config, route, file, signal, askPermission, observe) {
         turns.push(structuredClone(route));
         unattended.push(askPermission.unattended === true);
-        return turn({ route, file, signal, askPermission });
+        return turn({ route, file, signal, askPermission, observe });
       },
       async reply(route, text, key) {
         sent.push({
           channel: route.channel,
           message: route.message,
+          to: route.sender,
           text,
           key,
         });
@@ -323,6 +324,7 @@ test(
       {
         channel: "a2a",
         message: "m1",
+        to: "peer",
         text: "Decision: reject",
         key: sent[0].key,
       },
@@ -437,6 +439,22 @@ test(
     await finished("ask");
     assert.deepEqual(texts().slice(1), ["Decision: once"]);
     assert.equal(turns.length, 1);
+
+    // Said to the group without a mention, the same word is not an answer:
+    // the question stays open and the message is left as group chatter.
+    runtime.acceptVerified(sms("again", "@agent run the tests", inGroup));
+    await until(() => sent.length === 3, "the second question");
+    assert.equal(runtime.acceptVerified(sms("bare", "1", inGroup)), "accepted");
+    assert.equal(runtime.eventState("evt-again"), "running");
+    assert.equal(sent.length, 3);
+    runtime.acceptVerified(sms("no", "@agent no", inGroup));
+    await finished("again");
+    assert.equal(texts().at(-1), "Decision: reject");
+    await until(
+      () => runtime.eventState("evt-bare") === "ignored",
+      "the unaddressed message to be left alone",
+    );
+    assert.equal(turns.length, 2);
   },
 );
 
@@ -594,7 +612,16 @@ test(
   },
 );
 
-function callEnded(id, { mode = "hosted_agent", contacts, origin } = {}) {
+function callEnded(
+  id,
+  {
+    mode = "hosted_agent",
+    contacts,
+    origin,
+    direction = "inbound",
+    remote = ALEX,
+  } = {},
+) {
   return {
     id: "evt-" + id,
     event_type: "call.ended",
@@ -603,10 +630,10 @@ function callEnded(id, { mode = "hosted_agent", contacts, origin } = {}) {
       call: {
         id,
         mode,
-        direction: "inbound",
+        direction,
         status: "completed",
         hangup_reason: "remote",
-        remote_phone_number: ALEX,
+        remote_phone_number: remote,
         local_phone_number: AGENT_NUMBER,
         ...(origin ? { origin } : {}),
       },
@@ -761,6 +788,185 @@ test(
       [turns[0].replyVia.channel, turns[0].replyVia.conversation],
       ["imessage", "im-direct"],
     );
+  },
+);
+
+test(
+  "the report of a call to someone else goes back to the person who asked, never to the person called",
+  { timeout: 8000 },
+  async (t) => {
+    const histories = [],
+      framed = [];
+    const { runtime, sent, turns, unattended, finished, texts } = await gateway(
+      t,
+      {
+        async turn({ route, file, askPermission, observe }) {
+          histories.push(await remember(file, route.message));
+          framed.push(frameInbound(route));
+          if (route.channel !== "call") {
+            observe.placedCall(route.text.split(" ").at(-1));
+            return "Calling.";
+          }
+          if (route.message === "dentist-ask")
+            return "Decision: " + (await askPermission(ACTION));
+          return "They confirmed Tuesday.";
+        },
+      },
+    );
+    const contacts = [{ id: "contact-1", name: "Alex" }];
+    const called = { direction: "outbound", remote: SAM };
+    runtime.acceptVerified(
+      sms("ask", "Call the dentist as dentist", { contacts }),
+    );
+    await finished("ask");
+
+    assert.equal(
+      runtime.acceptVerified(callEnded("dentist", called)),
+      "accepted",
+    );
+    await finished("dentist");
+    // The report runs in the session of the person who asked for the call.
+    assert.equal(turns[1].thread, digest("contact", "contact-1"));
+    assert.equal(histories[1], "ask;");
+    assert.equal(unattended[1], false);
+    assert.deepEqual(
+      [turns[1].replyVia.channel, turns[1].replyVia.sender],
+      ["sms", ALEX],
+    );
+    assert.equal(turns[1].replyVia.followUp, undefined);
+    // The answer goes to their conversation, as a reply to what they asked.
+    assert.deepEqual(
+      [sent[1].to, sent[1].message, sent[1].text],
+      [ALEX, "ask", "They confirmed Tuesday."],
+    );
+    assert.match(
+      framed[1].split("\n")[0],
+      /^\[inkbox:voice_call call_id=dentist direction=outbound to=\+12025550103 status=ended \| contact=unknown_in_inkbox\]$/,
+    );
+    assert.match(framed[1], /Direction: outbound \(you placed this call\)/);
+    assert.match(framed[1], /the person who asked you to place this call/);
+
+    // An approval question is asked of, and answered by, the person who asked.
+    runtime.acceptVerified(
+      sms("ask-2", "Call them again as dentist-ask", { contacts }),
+    );
+    await finished("ask-2");
+    runtime.acceptVerified(callEnded("dentist-ask", called));
+    await until(() => texts().includes(QUESTION), "the question");
+    assert.deepEqual([sent.at(-1).to, sent.at(-1).message], [ALEX, "ask-2"]);
+    // The person who was called cannot answer it.
+    runtime.acceptVerified(
+      sms("callee", "1", { conversation: "stranger", from: SAM }),
+    );
+    assert.equal(runtime.eventState("evt-dentist-ask"), "running");
+    assert.equal(runtime.acceptVerified(sms("yes", "1")), "accepted");
+    await finished("dentist-ask");
+    assert.equal(sent.at(-1).text, "Decision: once");
+    // Nothing at all was sent to the number that was called.
+    assert.ok(sent.every((message) => message.to === ALEX));
+
+    // The same report is not delivered twice.
+    assert.equal(
+      runtime.acceptVerified({
+        ...callEnded("dentist", called),
+        id: "evt-again",
+      }),
+      "duplicate",
+    );
+  },
+);
+
+test(
+  "a call to the person who asked is followed up on the line the call used, and a call nobody asked for is answered to nobody",
+  { timeout: 8000 },
+  async (t) => {
+    const { runtime, sent, turns, unattended, finished } = await gateway(t, {
+      config: { allowedSenders: [ALEX] },
+      async turn({ route, file, observe }) {
+        await remember(file, route.message);
+        if (route.channel !== "call") {
+          observe.placedCall(route.text.split(" ").at(-1));
+          return "Calling.";
+        }
+        return "Summary of the call.";
+      },
+    });
+    runtime.acceptVerified(sms("ask", "Call me as call-me"));
+    await finished("ask");
+    runtime.acceptVerified(
+      callEnded("call-me", { direction: "outbound", remote: ALEX }),
+    );
+    await finished("call-me");
+    assert.equal(unattended[1], false);
+    assert.deepEqual(
+      [
+        turns[1].replyVia.followUp,
+        turns[1].replyVia.channel,
+        turns[1].replyVia.sender,
+        turns[1].replyVia.conversation,
+      ],
+      [true, "sms", ALEX, "direct"],
+    );
+    assert.equal(sent.at(-1).text, "Summary of the call.");
+
+    // The sender list is about who may write in, not about who is called:
+    // the report of a call to an unlisted number still reaches the asker.
+    runtime.acceptVerified(sms("ask-2", "Call Sam as call-sam"));
+    await finished("ask-2");
+    assert.equal(
+      runtime.acceptVerified(
+        callEnded("call-sam", { direction: "outbound", remote: SAM }),
+      ),
+      "accepted",
+    );
+    await finished("call-sam");
+    assert.deepEqual([sent.at(-1).to, sent.at(-1).message], [ALEX, "ask-2"]);
+    // An unlisted number that calls in is still not a sender.
+    assert.equal(
+      runtime.acceptVerified(callEnded("stranger-in", { remote: SAM })),
+      "ignored",
+    );
+
+    // A call no conversation asked for has nobody to answer or to ask.
+    const before = sent.length;
+    runtime.acceptVerified(
+      callEnded("unasked", { direction: "outbound", remote: SAM }),
+    );
+    await finished("unasked");
+    assert.equal(unattended.at(-1), true);
+    assert.equal(turns.at(-1).replyVia, undefined);
+    assert.equal(sent.length, before);
+    assert.equal(runtime.eventResult("evt-unasked"), "Summary of the call.");
+  },
+);
+
+test(
+  "an earlier always-allow is not used in the turn that reports a call",
+  { timeout: 8000 },
+  async (t) => {
+    const { runtime, sent, texts, finished } = await gateway(t, {
+      async turn({ route, file, askPermission }) {
+        await remember(file, route.message);
+        return "Decision: " + (await askPermission(ACTION));
+      },
+    });
+    const questions = () => texts().filter((text) => text === QUESTION).length;
+    runtime.acceptVerified(sms("first", "Run the tests"));
+    await until(() => questions() === 1, "the first question");
+    runtime.acceptVerified(sms("always", "2"));
+    await finished("first");
+    runtime.acceptVerified(sms("second", "Run the tests again"));
+    await finished("second");
+    // Typed requests in that conversation no longer ask.
+    assert.equal(questions(), 1);
+
+    // What was said on a call does: the question is asked again.
+    runtime.acceptVerified(callEnded("call-1"));
+    await until(() => questions() === 2, "a question for the call report");
+    assert.equal(runtime.eventState("evt-call-1"), "running");
+    runtime.acceptVerified(sms("no", "3"));
+    await finished("call-1");
+    assert.equal(sent.at(-1).text, "Decision: reject");
   },
 );
 

@@ -6,7 +6,7 @@ import type { RegisteredTool, ToolDeps } from "./types.ts";
 const listNotesArgs = {
   q: z.string().describe("Free-text search across title + body.").optional(),
   order: z
-    .enum(["recent", "name"])
+    .enum(["recent", "created"])
     .describe("Sort order. Defaults to recent.")
     .optional(),
   limit: z.number().int().min(1).max(200).optional(),

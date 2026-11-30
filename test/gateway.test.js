@@ -807,6 +807,60 @@ test(
 );
 
 test(
+  "a turn Pi had not taken up when the gateway stopped runs after restart",
+  { timeout: 5000 },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+    const config = { home };
+    const waiting = Promise.withResolvers();
+    const replied = [];
+    let turns = 0;
+    const deps = {
+      identity,
+      client: {},
+      logger: { error() {} },
+      async turn(_, route, file, signal) {
+        if (++turns === 1) {
+          waiting.resolve();
+          await new Promise((_, reject) =>
+            signal.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  Object.assign(new Error("Pi did not start"), {
+                    started: false,
+                  }),
+                ),
+              { once: true },
+            ),
+          );
+        }
+        await writeFile(file, route.text);
+        return "Fine.";
+      },
+      async reply(route) {
+        replied.push(route.message);
+      },
+    };
+    let runtime = createGatewayRuntime(config, deps);
+    try {
+      runtime.acceptVerified(sms("1"));
+      await waiting.promise;
+      await runtime.close();
+      // Nothing ran, so the message is still owed a turn.
+      runtime = createGatewayRuntime(config, deps);
+      while (runtime.eventState("evt-1") !== "done")
+        await new Promise((r) => setTimeout(r, 5));
+      assert.equal(turns, 2);
+      assert.deepEqual(replied, ["1"]);
+    } finally {
+      await runtime.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "clearing a conversation mid-turn says that the stopped turn's work may remain",
   { timeout: 5000 },
   async () => {

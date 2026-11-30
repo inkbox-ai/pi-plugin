@@ -34,9 +34,9 @@ You are reached over real messaging channels (email, SMS, iMessage, WhatsApp, Sl
 
 # Phone calls
 
-- Phone calls are conducted by Inkbox's call agent, not by you: it answers calls to your number and carries out the calls you place with inkbox_place_call. You can both text and call.
+- Phone calls are conducted by Inkbox's call agent, not by you: it carries out the calls you place with inkbox_place_call, and it answers calls to you when that is turned on for this identity.
 - Give every call a concrete purpose. The purpose is the call agent's whole task, so include who is being called, the outcome wanted and the facts it needs.
-- Call SMS and phone contacts from your own number (origination "dedicated_number"); call an iMessage contact over the iMessage line you already message them on.
+- Leave origination out to call from your own phone number, or from your iMessage line when you have no phone number. To call someone over the iMessage line you already message them on, pass "dedicated_imessage_number" or "shared_imessage_number", whichever inkbox_whoami shows you have. A shared iMessage line only reaches people who already message you over iMessage; ask anyone else to message you there first, or use another channel.
 - Placing a call is not its result. When a call ends you receive a report with its outcome, its transcript and any follow-ups it promised; complete those follow-ups once. inkbox_list_calls and inkbox_list_call_transcripts show earlier calls.`;
 
 const SLACK_STYLE =
@@ -44,26 +44,38 @@ const SLACK_STYLE =
 
 const UNATTENDED =
   "No one in this turn can approve actions, so only the Inkbox tools that need no approval are usable. Say so plainly when a request needs anything else.";
+const UNATTENDED_SENDS =
+  "No one in this turn can approve actions, so your file and command tools are unavailable and local files cannot be attached. The Inkbox tools otherwise work. Say so plainly when a request needs anything else.";
 const CALL_REPORT =
   "This turn is the report of a finished phone call, not a message from a person.";
 const A2A_TASK =
   "This turn is a task from another agent, not a conversation with a person.";
 
 const lineName = (route) => (route.channel === "sms" ? "SMS" : "iMessage");
+// Who receives the reply to a call report: the other party on the line the
+// call used, or the person who asked for a call to someone else.
+const replyTarget = (target) =>
+  target.followUp
+    ? "the other party by " + lineName(target) + ", the line the call used"
+    : "the person who asked you to place this call, in the conversation where they asked. It does not reach the person you called";
 // What the turn is told about approvals when it is not an ordinary conversation.
 function turnNote(facts, route) {
-  const nobody = facts.yolo ? "" : " " + UNATTENDED;
+  const unattended =
+    facts.autoApproveInkboxTools || facts.outbound?.approval === "auto"
+      ? UNATTENDED_SENDS
+      : UNATTENDED;
+  const nobody = facts.yolo ? "" : " " + unattended;
   if (route.channel === "a2a") return A2A_TASK + nobody;
   if (route.channel === "call")
     return (
       CALL_REPORT +
       (route.replyVia
-        ? " Your reply and any approval question go to the other party by " +
-          lineName(route.replyVia) +
-          ", the line the call used."
+        ? " Your reply and any approval question go to " +
+          replyTarget(route.replyVia) +
+          "."
         : " Your reply is not delivered to anyone." + nobody)
     );
-  return (route.companion || route.sponsored) && !facts.yolo ? UNATTENDED : "";
+  return (route.companion || route.sponsored) && !facts.yolo ? unattended : "";
 }
 
 /** One line naming the agent's own addresses, from the gateway's identity snapshot. */
@@ -115,15 +127,22 @@ const MEMORIES_OPEN = "[inkbox:contact_memories]";
 const MEMORIES_CLOSE = "[/inkbox:contact_memories]";
 const escapeBrackets = (s) =>
   s.replaceAll("[", "\\u005b").replaceAll("]", "\\u005d");
-// Message content must not be able to forge a routing tag or a memories block.
-const neutralize = (s) => s.replace(/\[(?=\/?inkbox:)/gi, "\\u005b");
+// Message content must not be able to forge a routing tag or a memories block,
+// including with spaces or invisible characters inside the opening bracket.
+const neutralize = (s) =>
+  s.replace(
+    /[\[\uff3b](?=[\s\u200b-\u200f\u2060\ufeff]*\/?[\s\u200b-\u200f\u2060\ufeff]*inkbox[\s\u200b-\u200f\u2060\ufeff]*[:\uff1a])/gi,
+    "\\u005b",
+  );
 
 const quote = (value) => escapeBrackets(JSON.stringify(String(value)));
+// A bare tag value cannot contain the characters that separate tag fields.
+const token = (value) => String(value).replace(/[\s\[\]|"]/g, "");
 
 export function contactCard(contact) {
   if (contact?.agentIdentityId)
     return [
-      "contact_agent_identity_id=" + contact.agentIdentityId,
+      "contact_agent_identity_id=" + token(contact.agentIdentityId),
       contact.agentHandle &&
         "contact_agent_handle=" + quote(contact.agentHandle),
       contact.name && "contact_name=" + quote(contact.name),
@@ -132,9 +151,11 @@ export function contactCard(contact) {
       .join(" ");
   if (!contact?.id) return "contact=unknown_in_inkbox";
   const list = (values) =>
-    (values ?? []).filter((v) => typeof v === "string" && !/[\s\]]/.test(v));
+    (values ?? []).filter(
+      (v) => typeof v === "string" && !/[\s\[\]|"]/.test(v),
+    );
   return [
-    "contact_id=" + contact.id,
+    "contact_id=" + token(contact.id),
     contact.name && "contact_name=" + quote(contact.name),
     contact.company && "contact_company=" + quote(contact.company),
     list(contact.emails).length &&
@@ -160,8 +181,6 @@ export function memoriesBlock(memories) {
   ].join("\n");
 }
 
-const token = (value) => String(value).replace(/[\s\]]/g, "");
-
 /** The user message for one incoming event: routing tag, context lines, then the content. */
 export function frameInbound(route) {
   if (route.channel === "external") return route.text;
@@ -177,19 +196,21 @@ export function frameInbound(route) {
     return [
       "[inkbox:voice_call call_id=" +
         token(route.conversation) +
-        " from=" +
+        (route.callOutbound ? " direction=outbound to=" : " from=") +
         token(route.sender) +
         " status=ended | " +
         contactCard(route.contact) +
         "]",
       memoriesBlock(route.memories),
+      route.deliveryContext &&
+        "Delivery status (context, not a request): " + route.deliveryContext,
       neutralize(route.text),
-      "Complete each open follow-up once, through your tools. Do not repeat work already done during the call. " +
+      "Complete each open follow-up once. Do not repeat work already done during the call. " +
         (route.replyVia
-          ? "Your reply to this report is sent to the other party by " +
-            lineName(route.replyVia) +
-            ", the line the call used; when there is nothing to tell them, reply with exactly [SILENT]."
-          : "Your reply to this report is not delivered to anyone; when nothing remains, reply with exactly [SILENT]."),
+          ? "Your reply to this report is sent to " +
+            replyTarget(route.replyVia) +
+            ". Say what they need to know there instead of sending the same thing with a tool; when there is nothing to tell them, reply with exactly [SILENT]."
+          : "Your reply to this report is not delivered to anyone, so act only through your tools; when nothing remains, reply with exactly [SILENT]."),
     ]
       .filter(Boolean)
       .join("\n");

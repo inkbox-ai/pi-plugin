@@ -30,14 +30,21 @@ export function mailControl(body) {
   );
   const hasTrailingQuote =
     lines.findLastIndex((s) => s.startsWith(">")) > lastUnquoted;
+  // A mail client can wrap "On <date>, <name> wrote:" onto a second line.
+  const wrote = /^On .+ wrote:$/i;
+  const attribution = (i) =>
+    hasTrailingQuote &&
+    (i === lastUnquoted
+      ? wrote.test(lines[i])
+      : i === lastUnquoted - 1 &&
+        !wrote.test(lines[lastUnquoted]) &&
+        wrote.test(lines[i] + " " + lines[lastUnquoted]));
   const tail = lines.findIndex(
     (line, i) =>
       i > 0 &&
       (line === "-- " ||
         (i > lastUnquoted && line.startsWith(">")) ||
-        (i === lastUnquoted &&
-          hasTrailingQuote &&
-          /^On .+ wrote:$/i.test(line)) ||
+        attribution(i) ||
         (line === "-----Original Message-----" &&
           /^From:\s+/i.test(lines[i + 1] ?? ""))),
   );

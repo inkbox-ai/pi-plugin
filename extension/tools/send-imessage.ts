@@ -111,17 +111,6 @@ export function sendIMessageTools(deps: ToolDeps): RegisteredTool[] {
         args: sendIMessageArgs,
         async execute(args: SendIMessageArgs, ctx) {
           return runTool(async () => {
-            if (
-              [
-                "replyToMessageId",
-                "reply_to_message_id",
-                "plainReplyFallback",
-                "plain_reply_fallback",
-              ].some((key) => key in args)
-            )
-              throw new Error(
-                "Native iMessage reply targeting is owned by the bridge.",
-              );
             const text = typeof args.text === "string" ? args.text : "";
             const mediaUrls = Array.isArray(args.mediaUrls)
               ? args.mediaUrls

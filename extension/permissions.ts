@@ -34,14 +34,23 @@ export async function approveOutbound(
   const targets = request.recipients.length
     ? request.recipients
     : request.patterns;
+  // Who is reached comes first and is never shortened. Text the agent chose,
+  // such as a subject, is kept to one bounded line so it cannot push the
+  // recipients out of what the person is shown.
+  const brief = (text: string, limit: number) => {
+    const line = text.replace(/\s+/g, " ").trim();
+    return line.length > limit
+      ? line.slice(0, limit) + "… [" + (line.length - limit) + " more characters]"
+      : line;
+  };
   if (
     !targets?.length ||
     !(await ctx.confirm(
       request.tool,
       [
-        request.summary,
-        ...targets,
-        ...(request.metadata ? [JSON.stringify(request.metadata)] : []),
+        (request.recipients.length ? "To " : "For ") + targets.join(", "),
+        brief(request.summary, 300),
+        ...(request.metadata ? [brief(JSON.stringify(request.metadata), 400)] : []),
       ].join("\n"),
       targets,
     ))

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -117,21 +117,94 @@ test("Pi can recover from an intermediate error; only the final completed answer
   assert.equal(await transcript(t, ["error", "toolUse", "stop"]), "complete");
 });
 test("incomplete/error model output is not delivered, and no private error detail surfaces", async (t) => {
-  for (const [reason, category] of [
+  for (const [reason, category, unchanged] of [
     ["length", "pi-incomplete"],
     ["aborted", "pi-incomplete"],
-    ["error", "pi-auth"],
+    // A model request that failed before any tool ran changed nothing.
+    ["error", "pi-auth", true],
     ["toolUse", "pi-turn"],
   ]) {
     await assert.rejects(
       transcript(t, ["stop", reason]),
       (error) =>
         error.category === category &&
-        // The turn had started: it must not be run again.
-        error.started !== false &&
+        // Otherwise the turn had started: it must not be run again.
+        (error.started === false) === Boolean(unchanged) &&
         !String(error).includes("secret-fixture"),
     );
   }
+  // Once a tool was used, a failed request is never a reason to run again.
+  await assert.rejects(
+    transcript(t, ["toolUse", "error"]),
+    (error) => error.category === "pi-auth" && error.started !== false,
+  );
+});
+test("a resumed session runs in the configured project directory", async (t) => {
+  const fixture = await executable(
+    t,
+    rpcFixture(
+      "(prompt, accepted, settled) => [accepted, " +
+        JSON.stringify(assistant("stop", "done")) +
+        ", settled]",
+    ),
+  );
+  const session = join(fixture.projectDirectory, "session.jsonl");
+  const entry = JSON.stringify({ type: "message", id: "kept" });
+  const header = (cwd) =>
+    JSON.stringify({ type: "session", version: 3, id: "s", cwd });
+  const turn = () =>
+    runPiTurn(fixture, smsRoute, session, new AbortController().signal);
+  await writeFile(session, header("/somewhere/else") + "\n" + entry + "\n");
+  assert.equal(await turn(), "done");
+  assert.equal(
+    await readFile(session, "utf8"),
+    header(fixture.projectDirectory) + "\n" + entry + "\n",
+  );
+  // A session already in that directory, or a file that is not one, is left alone.
+  await turn();
+  assert.equal(
+    await readFile(session, "utf8"),
+    header(fixture.projectDirectory) + "\n" + entry + "\n",
+  );
+  await writeFile(session, "not a session\n");
+  await turn();
+  assert.equal(await readFile(session, "utf8"), "not a session\n");
+});
+test("a phone call the turn places is reported to the gateway by its call ID", async (t) => {
+  const ended = (toolName, result, isError = false) => ({
+    type: "tool_execution_end",
+    toolCallId: "c",
+    toolName,
+    result,
+    isError,
+  });
+  const fixture = await executable(
+    t,
+    rpcFixture(
+      "(prompt, accepted, settled) => [accepted, ..." +
+        JSON.stringify([
+          ended("inkbox_place_call", { details: { callId: "call-9" } }),
+          ended("inkbox_place_call", { details: { callId: "failed" } }, true),
+          ended("inkbox_send_sms", { details: { callId: "not-a-call" } }),
+          ended("inkbox_place_call", { details: {} }),
+          assistant("stop", "placed"),
+        ]) +
+        ", settled]",
+    ),
+  );
+  const placed = [];
+  assert.equal(
+    await runPiTurn(
+      fixture,
+      smsRoute,
+      join(fixture.projectDirectory, "session.jsonl"),
+      new AbortController().signal,
+      attended,
+      { placedCall: (callId) => placed.push(callId) },
+    ),
+    "placed",
+  );
+  assert.deepEqual(placed, ["call-9"]);
 });
 test("a messaging turn starts Pi with its tools, skills and one-time turn settings", async (t) => {
   const saved = process.env.INKBOX_API_KEY;
@@ -181,6 +254,7 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
   assert.deepEqual(seen.inkboxEnv, ["INKBOX_PI_TURN"]);
   assert.deepEqual(seen.turn, {
     context: systemContext(config, route),
+    attended: true,
     autoAllowedTools: DEFAULT_AUTO_ALLOWED_TOOLS,
     profile: {
       apiKey: "turn-fixture",
@@ -192,6 +266,7 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
       outbound: { approval: "ask" },
       slackEnabled: false,
       autoApproveInkboxTools: false,
+      yolo: false,
       signingKeyConfigured: false,
     },
   });
@@ -217,7 +292,11 @@ test("YOLO runs every tool unasked, also with nobody to ask", async (t) => {
   const nobody = Object.assign(async () => "reject", { unattended: true });
   const seen = await launch(t, config, task, nobody);
   assert.deepEqual(seen.turn.autoAllowedTools, ["*"]);
-  assert.equal(seen.turn.profile.autoApproveInkboxTools, true);
+  assert.equal(seen.turn.attended, true);
+  assert.deepEqual(
+    [seen.turn.profile.autoApproveInkboxTools, seen.turn.profile.yolo],
+    [true, true],
+  );
   assert.doesNotMatch(seen.turn.context, /No one in this turn can approve/);
 });
 test("with nobody to ask, no Pi tool runs unasked", async (t) => {
@@ -230,6 +309,8 @@ test("with nobody to ask, no Pi tool runs unasked", async (t) => {
   };
   const agentTask = await launch(t, config, task, unattended);
   assert.deepEqual(agentTask.turn.autoAllowedTools, []);
+  // Nor can a tool send a file from this machine.
+  assert.equal(agentTask.turn.attended, false);
   assert.equal(
     agentTask.turn.context,
     systemContext(config, task) + "\n\n" + A2A_RESPONSE_INSTRUCTIONS,

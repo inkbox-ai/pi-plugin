@@ -232,7 +232,7 @@ test("addresses that cannot be in the address book are not looked up", async () 
   assert.deepEqual(book.queries, []);
 });
 
-test("hits, misses and failures are each cached for five minutes", async () => {
+test("hits and misses are cached for five minutes; a failed lookup is asked again", async () => {
   let now = 1_000_000;
   let failing = false;
   const book = addressBook((query) => {
@@ -247,22 +247,26 @@ test("hits, misses and failures are each cached for five minutes", async () => {
   assert.equal(await resolve("+12025550102"), null);
   assert.equal(book.queries.length, 3);
 
-  // Within the window nothing is asked again, in any spelling of the address.
+  // Within the window a known answer is not asked for again, in any spelling
+  // of the address. An address whose lookup failed is not remembered as unknown.
   failing = false;
   now += 299_999;
   assert.equal((await resolve("ALEX@example.com ")).id, "contact-1");
   assert.equal(await resolve("stranger@example.com"), null);
-  assert.equal(await resolve("+12025550102"), null);
   assert.equal(book.queries.length, 3);
+  assert.equal(await resolve("+12025550102"), null);
+  assert.deepEqual(book.queries[3], { phone: "+12025550102" });
+  assert.equal(await resolve("+12025550102"), null);
+  assert.equal(book.queries.length, 4);
 
   now += 1;
   assert.equal((await resolve("alex@example.com")).id, "contact-1");
   assert.equal(await resolve("stranger@example.com"), null);
   assert.equal(await resolve("+12025550102"), null);
-  assert.deepEqual(book.queries.slice(3), [
+  // The number was answered a second later than the others, so it is still known.
+  assert.deepEqual(book.queries.slice(4), [
     { email: "alex@example.com" },
     { email: "stranger@example.com" },
-    { phone: "+12025550102" },
   ]);
 });
 

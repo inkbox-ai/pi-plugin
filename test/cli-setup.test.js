@@ -281,6 +281,41 @@ test("setup hands incoming calls to the call agent when the identity can take ca
   accept = true;
   await configure(current(), { projectDir: home }, io, clientFor);
   assert.deepEqual(changes[1], { incomingCallAction: "hosted_agent" });
+
+  // Calls that someone routed elsewhere are never replaced unattended, and
+  // interactive setup says what it would replace and defaults to leaving it.
+  action = "forward";
+  await configure(current(), options, undefined, clientFor);
+  assert.equal(changes.length, 2);
+  accept = false;
+  asked.length = 0;
+  await configure(current(), { projectDir: home }, io, clientFor);
+  assert.deepEqual(
+    asked.find(([message]) => /call agent/.test(message)),
+    [
+      "Incoming calls are currently forwarded to another number. Replace that and let Inkbox's call agent answer them?",
+      false,
+    ],
+  );
+  assert.equal(changes.length, 2);
+  accept = true;
+  await configure(current(), { projectDir: home }, io, clientFor);
+  assert.deepEqual(changes[2], {
+    incomingCallAction: "hosted_agent",
+    forwardingTargetType: null,
+    forwardingPhoneNumber: null,
+    forwardingSipUri: null,
+  });
+
+  // A "no" is remembered: it is the next default, and unattended setup keeps it.
+  action = "auto_reject";
+  accept = false;
+  await configure(current(), { projectDir: home }, io, clientFor);
+  asked.length = 0;
+  await configure(current(), { projectDir: home }, io, clientFor);
+  assert.equal(asked.find(([message]) => /call agent/.test(message))[1], false);
+  await configure(current(), options, undefined, clientFor);
+  assert.equal(changes.length, 3);
 });
 
 test("readiness rejects a known rotated key without mutating the saved profile", async (t) => {

@@ -41,7 +41,7 @@ const getTextConversationArgs = {
     .number()
     .int()
     .min(1)
-    .max(500)
+    .max(200)
     .describe("Maximum number of messages to return.")
     .optional(),
   offset: z.number().int().min(0).optional(),

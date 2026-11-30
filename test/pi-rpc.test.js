@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import {
@@ -229,7 +230,15 @@ test("the relayed summary keeps line breaks, drops control characters and says w
   );
 
   const long = await send("k".repeat(600), "x".repeat(1300));
-  assert.equal(long.key, "k".repeat(500));
+  // A long key keeps its length limit and still depends on all of it.
+  assert.equal(
+    long.key,
+    "k".repeat(436) +
+      createHash("sha256").update("k".repeat(600)).digest("hex"),
+  );
+  const other = await send("k".repeat(599) + "j", "x");
+  assert.equal(other.key.length, 500);
+  assert.notEqual(other.key, long.key);
   assert.equal(
     long.summary,
     "x".repeat(1200) + "\u2026 [100 more characters not shown]",

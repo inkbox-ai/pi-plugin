@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadConfig, saveProfile } from "../cli/config.js";
+import { operatorError } from "../cli/errors.js";
 import { serviceFiles, unitFile } from "../cli/service.js";
 
 function home(t) {
@@ -271,6 +272,15 @@ test("YOLO is off until the profile or the environment turns it on", (t) => {
   assert.equal(loadConfig(env).yolo, true);
   assert.equal(loadConfig({ ...env, INKBOX_IDENTITY: "other" }).yolo, false);
   assert.throws(() => loadConfig({ ...env, INKBOX_PI_YOLO: "on" }), /yolo/);
+  // An empty variable is unset, and the error names what to fix.
+  assert.equal(loadConfig({ ...env, INKBOX_PI_YOLO: "" }).yolo, true);
+  assert.equal(loadConfig({ ...env, INKBOX_PI_YOLO: "FALSE" }).yolo, false);
+  assert.throws(
+    () => loadConfig({ ...env, INKBOX_PI_YOLO: "on" }),
+    (error) =>
+      /INKBOX_PI_YOLO/.test(error.operatorMessage) &&
+      operatorError(error) === error.operatorMessage,
+  );
 });
 
 test("a saved approval timeout and tool list belong to the identity they were saved for", (t) => {

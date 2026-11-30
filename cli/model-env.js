@@ -1,7 +1,8 @@
 import { problem } from "./errors.js";
 
 // A user may have credentials for several unrelated projects in their shell.
-// Persist only the Pi model variables explicitly selected for this service.
+// Persist only the Pi model variables explicitly selected for this service:
+// provider keys, and the settings some providers need alongside them.
 const supported = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_OAUTH_TOKEN",
@@ -30,6 +31,41 @@ const supported = new Set([
   "NVIDIA_API_KEY",
   "RADIUS_API_KEY",
   "META_API_KEY",
+  "ANT_LING_API_KEY",
+  "TYPESAFE_API_KEY",
+  "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+  "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+  "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+  "XIAOMI_API_KEY",
+  "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+  "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+  "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+  "ANTHROPIC_FEDERATION_RULE_ID",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "ANTHROPIC_ORGANIZATION_ID",
+  "ANTHROPIC_SERVICE_ACCOUNT_ID",
+  "ANTHROPIC_WORKSPACE_ID",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AWS_PROFILE",
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
+  "AZURE_OPENAI_API_KEY",
+  "AZURE_OPENAI_API_VERSION",
+  "AZURE_OPENAI_BASE_URL",
+  "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
+  "AZURE_OPENAI_RESOURCE_NAME",
+  "CLOUDFLARE_API_KEY",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_GATEWAY_ID",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_API_KEY",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_PROJECT",
 ]);
 
 export function modelEnvironment(env, previous = {}) {
@@ -40,7 +76,8 @@ export function modelEnvironment(env, previous = {}) {
     .filter(Boolean)) {
     if (!supported.has(name))
       throw problem(
-        "INKBOX_PI_MODEL_ENV must name supported Pi model credential variables.",
+        "INKBOX_PI_MODEL_ENV names a variable Pi does not use for model access: " +
+          name,
       );
     if (!env[name])
       throw problem(

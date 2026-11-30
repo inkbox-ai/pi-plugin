@@ -35,16 +35,13 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
   const read = (method: string) => async (args: any) => {
     const identity = await deps.runtime.getIdentity();
     const call = (identity as any)[method];
-    if (typeof call !== "function")
-      throw new Error("WhatsApp requires Inkbox SDK 0.7.29 or newer.");
     if (method === "getWhatsAppStatus") {
       const status = await call.call(identity);
       let limits = null;
       try {
-        if (typeof identity.getWhatsAppLimits === "function")
-          limits = await identity.getWhatsAppLimits();
+        limits = await identity.getWhatsAppLimits();
       } catch {
-        /* Older API: status and history remain usable. */
+        /* Status and history remain usable without the limits. */
       }
       return { status, limits };
     }
@@ -53,8 +50,6 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
     if (method === "getWhatsAppMessage")
       return call.call(identity, args.messageId);
     if (method === "getWhatsAppMedia") return call.call(identity, args.mediaId);
-    if (method === "markWhatsAppRead")
-      return call.call(identity, args.conversationId, args.throughMessageId);
     return call.call(identity, args);
   };
   const specs: Spec[] = [
@@ -137,9 +132,21 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
     ],
     [
       "mark_whatsapp_read",
-      "Mark local history read; no remote read receipt.",
+      "Mark a WhatsApp conversation read through one message. This also sends read receipts to the other participants where WhatsApp supports them.",
       { conversationId: z.string(), throughMessageId: z.string() },
-      read("markWhatsAppRead"),
+      async (args, ctx) => {
+        const identity = await deps.runtime.getIdentity();
+        await approveOutbound(ctx, deps.config, {
+          tool: "inkbox_mark_whatsapp_read",
+          summary: "Send WhatsApp read receipts",
+          recipients: await participants(identity, args.conversationId),
+        });
+        ctx.abort?.throwIfAborted();
+        return identity.markWhatsAppRead(
+          args.conversationId,
+          args.throughMessageId,
+        );
+      },
     ],
     [
       "lookup_whatsapp_send",
@@ -161,8 +168,15 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
     ],
     [
       "upload_whatsapp_media",
-      "Upload one authorized local file (protocol maximum 20 MiB, current limits may be lower). Retain the owned media ID.",
-      { mediaPath: z.string() },
+      "Upload one authorized local file (protocol maximum 20 MiB, current limits may be lower). Retain the owned media ID. On a shared WhatsApp number, pass the recipient the file is for.",
+      {
+        mediaPath: z.string(),
+        recipientNumber: z
+          .string()
+          .regex(/^\+[1-9]\d{6,14}$/)
+          .describe("E.164 recipient; required when this identity uses a shared WhatsApp number.")
+          .optional(),
+      },
       async (args, ctx) => {
         const filePath = await realpath(localMediaPath(args.mediaPath, ctx.directory));
         const content = await readFileWithCap(
@@ -170,19 +184,27 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
           20 * 1024 * 1024,
           "upload",
         );
-        if (!(await ctx.confirm("Upload WhatsApp media", filePath)))
+        // An upload reaches nobody yet; the send that uses it is checked
+        // against the recipient rules. Ask only when sends ask.
+        if (
+          deps.config.outbound.approval === "ask" &&
+          !(await ctx.confirm("Upload WhatsApp media", filePath, [filePath]))
+        )
           throw new Error("Upload was not approved.");
         const identity = await deps.runtime.getIdentity();
         ctx.abort?.throwIfAborted();
         return identity.uploadWhatsAppMedia({
           content,
           filename: basename(args.mediaPath),
+          ...(args.recipientNumber
+            ? { recipientNumber: args.recipientNumber }
+            : {}),
         });
       },
     ],
     [
       "send_whatsapp",
-      "Send WhatsApp text/media to one E.164 recipient string or an existing direct or group conversation. Specify exactly one destination. Explicit quoted replies require conversationId. Normal final answers reply automatically; do not duplicate them. Keep the original key/media ID after uncertainty.",
+      "Send WhatsApp text/media to one E.164 recipient string or an existing direct or group conversation. Specify exactly one destination. Explicit quoted replies require conversationId. In a gateway turn the final answer is delivered automatically; do not also send it with this tool. Keep the original key/media ID after uncertainty.",
       {
         to: z
           .string()
@@ -190,7 +212,7 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
           .optional(),
         replyToMessageId: z.string().min(1).optional(),
         conversationId: z.string().optional(),
-        text: z.string().optional(),
+        text: z.string().max(4000).optional(),
         mediaId: z.string().optional(),
         idempotencyKey,
       },
@@ -210,6 +232,10 @@ export function whatsappTools(deps: ToolDeps): RegisteredTool[] {
           tool: "inkbox_send_whatsapp",
           summary: "Send WhatsApp message",
           recipients,
+          metadata: {
+            textChars: args.text?.length ?? 0,
+            media: Boolean(args.mediaId),
+          },
         });
         if (args.conversationId && JSON.stringify(await participants(identity, args.conversationId)) !== JSON.stringify(recipients)) {
           throw new Error("WhatsApp participants changed; review the new destination before sending.");

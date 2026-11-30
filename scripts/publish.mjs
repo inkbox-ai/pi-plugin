@@ -61,9 +61,17 @@ try {
   );
   if (result.error) throw result.error;
   if (result.status === 0) {
-    if (JSON.parse(result.stdout) !== pack.integrity)
+    if (JSON.parse(result.stdout) === pack.integrity)
+      console.log(target + " is already published with the same contents.");
+    // Only a release has to differ from what is published; a check of work
+    // in progress on a released version does not.
+    else if (production)
       throw new Error(target + " already exists with different contents.");
-    console.log(target + " is already published with the same contents.");
+    else
+      console.log(
+        target +
+          " is published with different contents; a release needs a new version.",
+      );
   } else {
     if (
       ![result.stdout, result.stderr].some((output) => {

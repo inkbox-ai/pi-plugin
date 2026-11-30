@@ -45,8 +45,11 @@ function live(t) {
     authType: "api_key",
     authSubtype: "api_key.agent_scoped.claimed",
   }));
-  t.mock.method(Inkbox.prototype, "listIdentities", async () => [sdk.identity]);
-  t.mock.method(Inkbox.prototype, "getIdentity", async () => sdk.identity);
+  // Like the SDK's identity, each one can be read again in place.
+  const current = () =>
+    Object.assign(sdk.identity, { refresh: async () => sdk.identity });
+  t.mock.method(Inkbox.prototype, "listIdentities", async () => [current()]);
+  t.mock.method(Inkbox.prototype, "getIdentity", async () => current());
   return sdk;
 }
 
@@ -164,6 +167,7 @@ test("a call is handed to the call agent with its task, after the usual approval
   live(t).identity = {
     id: "identity-1",
     agentHandle: "pi-agent",
+    imessageEnabled: true,
     placeCall: async (options) => {
       placed.push(options);
       return { id: "call-1", status: "initiated" };
@@ -207,10 +211,12 @@ test("a call is handed to the call agent with its task, after the usual approval
     origination: "dedicated_number",
   });
   assert.match(output, /call-1/);
-  assert.match(output, /when the call ends/);
+  assert.match(output, /finished-call report/);
   assert.equal(asked[0].title, "inkbox_place_call");
   assert.deepEqual(asked[0].patterns, ["+12025550102"]);
+  assert.ok(asked[0].message.startsWith("To +12025550102\n"));
   assert.ok(asked[0].message.includes("Confirm the appointment"));
+  assert.ok(asked[0].message.includes('"line":"dedicated_number"'));
   assert.deepEqual(placed, [
     {
       toNumber: "+12025550102",
@@ -221,6 +227,17 @@ test("a call is handed to the call agent with its task, after the usual approval
     },
   ]);
 
+  // The gateway learns which call a turn placed from the result's details.
+  const result = await place.execute(
+    "call-2",
+    { toNumber: "+12025550102", purpose: "Confirm" },
+    undefined,
+    undefined,
+    session(),
+  );
+  assert.deepEqual(result.details, { callId: "call-1" });
+  // With no phone number, the call goes out over the iMessage line it has.
+  assert.equal(placed[1].origination, "shared_imessage_number");
   const calls = await run(tools.get("inkbox_list_calls"), {});
   assert.match(
     calls,
@@ -623,4 +640,142 @@ test("WhatsApp passes the owned attachment and idempotency key through to the SD
   assert.notEqual(sent.idempotencyKey, originalKey);
   await sendFrom("session-B", originalKey);
   assert.equal(sent.idempotencyKey, originalKey);
+});
+
+test("an identifier cannot carry a path, and a long result is cut with a note", async (t) => {
+  const deleted = [];
+  live(t).identity = { id: "identity-1", agentHandle: "pi-agent" };
+  const book = {
+    delete: async (id) => deleted.push(id),
+    list: async () =>
+      Array.from({ length: 400 }, (_, index) => ({
+        id: "contact-" + index,
+        note: "n".repeat(300),
+      })),
+  };
+  t.mock.getter(Inkbox.prototype, "contacts", () => book as any);
+  const { pi, tools } = host();
+  registerInkbox(pi, profile(t, credentials));
+  const remove = tools.get("inkbox_delete_contact");
+  for (const contactId of [
+    "../notes/note-1",
+    "a/b",
+    "id?x=1",
+    "id#frag",
+    "id%2f",
+    "a b",
+    "..",
+    "x".repeat(257),
+  ])
+    await assert.rejects(run(remove, { contactId }), /valid identifier/);
+  assert.deepEqual(deleted, []);
+  await run(remove, { contactId: "0b8c1d5e-1f2a-4b3c-8d4e-5f6a7b8c9d0e" });
+  assert.deepEqual(deleted, ["0b8c1d5e-1f2a-4b3c-8d4e-5f6a7b8c9d0e"]);
+
+  const listed = await run(tools.get("inkbox_list_contacts"), {});
+  assert.ok(listed.length < 51_000, String(listed.length));
+  assert.match(listed, /\[Output cut: \d+ more characters not shown\./);
+});
+
+test("a turn with nobody to ask cannot send a file from this machine", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "inkbox-pi-unattended-"));
+  t.after(() => rmSync(directory, { force: true, recursive: true }));
+  writeFileSync(join(directory, "secret.txt"), "private");
+  const sent = [];
+  live(t).identity = {
+    id: "identity-1",
+    agentHandle: "pi-agent",
+    sendEmail: async (message) => {
+      sent.push(message);
+      return { id: "mail-1" };
+    },
+  };
+  const { pi, tools } = host();
+  // Inkbox sends are trusted here, and nobody is in the conversation.
+  registerInkbox(
+    pi,
+    profile(t, { ...credentials, autoApproveInkboxTools: true }),
+    { confirm: async () => false, localFiles: false },
+  );
+  const send = tools.get("inkbox_send_email");
+  const ctx = session({ cwd: directory });
+  const args = { to: ["first@example.com"], subject: "Notes", bodyText: "Hi" };
+  await assert.rejects(
+    run(send, { ...args, attachmentPaths: ["secret.txt"] }, ctx),
+    /nobody to approve/,
+  );
+  assert.equal(sent.length, 0);
+  await run(send, { ...args, attachmentPaths: [] }, ctx);
+  await run(send, args, ctx);
+  assert.equal(sent.length, 2);
+  assert.ok(sent.every((message) => !message.attachments));
+});
+
+test("YOLO is a gateway setting: the terminal still asks before an Inkbox send", async (t) => {
+  const sent = [];
+  live(t).identity = {
+    id: "identity-1",
+    agentHandle: "pi-agent",
+    sendEmail: async (message) => {
+      sent.push(message);
+      return { id: "mail-1" };
+    },
+  };
+  const { pi, tools } = host();
+  registerInkbox(pi, profile(t, { ...credentials, yolo: true }));
+  let dialogs = 0;
+  const ctx = session({
+    hasUI: true,
+    ui: {
+      confirm: async () => {
+        dialogs += 1;
+        return false;
+      },
+    },
+  });
+  await assert.rejects(
+    run(
+      tools.get("inkbox_send_email"),
+      { to: ["first@example.com"], subject: "Notes", bodyText: "Hi" },
+      ctx,
+    ),
+    /not approved/,
+  );
+  assert.equal(dialogs, 1);
+  assert.equal(sent.length, 0);
+  const status = JSON.parse(await run(tools.get("inkbox_doctor"), {}));
+  assert.deepEqual(
+    [status.yolo, status.inkboxToolsAutoApproved],
+    [true, false],
+  );
+});
+
+test("an approval names every recipient before any text the agent chose", async () => {
+  const shown = [];
+  const ctx = {
+    callId: "call-1",
+    sessionID: "session-1",
+    directory: process.cwd(),
+    confirm: async (_title, message) => {
+      shown.push(message);
+      return true;
+    },
+  };
+  await approveOutbound(
+    ctx,
+    { outbound: { approval: "ask", allowedRecipients: [] } } as any,
+    {
+      tool: "inkbox_send_email",
+      recipients: ["first@example.com", "hidden@example.com"],
+      summary: 'Send email with subject "' + "s".repeat(2000) + '"\nTo nobody',
+      metadata: { attachments: ["a.txt"], note: "m".repeat(2000) },
+    },
+  );
+  const [recipients, summary, metadata] = shown[0].split("\n");
+  assert.equal(recipients, "To first@example.com, hidden@example.com");
+  assert.ok(summary.length < 340, String(summary.length));
+  assert.match(summary, /… \[\d+ more characters\]$/);
+  assert.ok(metadata.startsWith('{"attachments":["a.txt"]'));
+  // Text the agent chose cannot add a line of its own.
+  assert.equal(shown[0].split("\n").length, 3);
 });

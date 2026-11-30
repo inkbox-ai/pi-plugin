@@ -12,13 +12,21 @@ import {
   mkdirSync,
   chmodSync,
   copyFileSync,
+  readdirSync,
   rmSync,
   openSync,
   closeSync,
   fsyncSync,
 } from "node:fs";
 import { join } from "node:path";
-import { digest, parseRoute, beforeTurn, sendReply } from "./channels.js";
+import {
+  digest,
+  parseRoute,
+  beforeTurn,
+  recipientsAllowed,
+  sendReply,
+} from "./channels.js";
+import { mentionsAgent } from "./companion.js";
 import { parseA2AOutcome } from "../extension/a2a-outcome.js";
 import { externalRoute, reportExternalFailure } from "./external.js";
 import {
@@ -34,18 +42,35 @@ import { deliveryNotification } from "./delivery.js";
 import { runPiTurn } from "./pi.js";
 
 const MAX_WAITING = 256;
+// One sender's backlog must not use up the queue everyone shares.
+const MAX_WAITING_PER_SENDER = 64;
 const CONCURRENCY = 4;
 const RETRIES = [1_000, 10_000, 60_000, 300_000];
 const COMMANDS = new Set(["/clear", "/new", "/status", "/stop", "/cancel"]);
 const PENDING = "('queued','reply','sending','running','report')";
 const commandText = (route) =>
   (route.control ?? route.text).trim().toLowerCase();
-// A known person is the same actor on every channel they write from.
-const actorOf = (route) => route.person ?? route.sender;
-// An approval question belongs to the conversation it was asked in.
+// A known person is the same actor on every channel they write from. The
+// report of a call belongs to the person who asked for the call.
+const actorOf = (route) => route.person ?? (route.requester ?? route).sender;
+// An approval question belongs to the conversation it was asked in. A first
+// text to someone has no conversation yet, so that question is kept per number.
 const peerKey = (route) => "peer:" + route.channel + ":" + route.sender;
+const lineThread = (route) =>
+  digest(route.channel, undefined, route.conversation, null);
 const askedIn = (route) =>
-  route.followUp ? peerKey(route) : (route.conversationThread ?? route.thread);
+  route.followUp
+    ? route.conversation
+      ? lineThread(route)
+      : peerKey(route)
+    : (route.conversationThread ?? route.thread);
+const FAILED_TASK = JSON.stringify({
+  intent: "fail",
+  text: "Pi could not complete this task.",
+});
+// Slack reads these characters as links and mentions; show them as typed.
+const literalSlack = (text) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 function flush(path) {
   const fd = openSync(path, "r");
@@ -109,10 +134,36 @@ export function createGatewayRuntime(
       CREATE TABLE IF NOT EXISTS sessions (
         thread TEXT PRIMARY KEY, revision TEXT NOT NULL, actor TEXT, sequence INTEGER
       );
-      UPDATE jobs SET state='uncertain' WHERE state IN ('sending','project','running')`);
+      CREATE TABLE IF NOT EXISTS placed_calls(call TEXT PRIMARY KEY, thread TEXT NOT NULL, payload TEXT NOT NULL, placed INTEGER NOT NULL);
+      DELETE FROM placed_calls WHERE placed < unixepoch() - 604800`);
     db.exec("BEGIN IMMEDIATE");
+    // A turn the last process left running is never run again. An agent that
+    // sent a task is told so; other turns are left for the operator.
+    for (const row of db
+      .prepare(
+        "SELECT id,payload FROM jobs WHERE state='running' AND payload IS NOT NULL",
+      )
+      .all()) {
+      if (JSON.parse(row.payload).channel === "a2a")
+        db.prepare(
+          "UPDATE jobs SET state='reply', answer=?, attempts=0, due=0 WHERE id=?",
+        ).run(FAILED_TASK, row.id);
+    }
+    db.exec(
+      "UPDATE jobs SET state='uncertain' WHERE state IN ('sending','running')",
+    );
     delivery = openDeliveryJournal(db);
     db.exec("COMMIT");
+    // Transcripts of turns that never finished are not part of any session.
+    const kept = new Set(
+      db
+        .prepare("SELECT revision FROM sessions")
+        .all()
+        .map((row) => digest(row.revision) + ".jsonl"),
+    );
+    for (const name of readdirSync(dir))
+      if (/^[0-9a-f]{64}\.jsonl$/.test(name) && !kept.has(name))
+        rmSync(join(dir, name), { force: true });
   } catch (error) {
     db?.close();
     owner.close();
@@ -199,6 +250,17 @@ export function createGatewayRuntime(
         ? externalRoute(event, config.allowedSenders)
         : parseRoute(event, identity, config.allowedSenders, config);
     if (!route) return "ignored";
+    // The report of a call this agent placed belongs to whoever asked for it.
+    if (route.channel === "call" && route.callOutbound) {
+      const placed = db
+        .prepare("SELECT thread,payload FROM placed_calls WHERE call=?")
+        .get(route.conversation);
+      if (placed) {
+        route.requester = JSON.parse(placed.payload);
+        route.person = route.requester.person ?? null;
+        route.thread = placed.thread;
+      }
+    }
     // Distinct subscriptions can deliver a single source message under different event IDs.
     let id = digest(
       identity.id,
@@ -244,16 +306,23 @@ export function createGatewayRuntime(
       return "ignored";
     // While an approval question is open, the asker's next message answers
     // it. A question about a finished call is asked on that person's line.
+    const said = route.control ?? route.text;
     const offer = (key) =>
       permissions.answer(
         key,
         route.sender,
-        withoutMention(route.control ?? route.text, identity.agentHandle),
+        withoutMention(said, identity.agentHandle),
+        // Only a text can reach this point unaddressed in a mention-only group.
+        {
+          mentioned:
+            route.channel !== "sms" ||
+            mentionsAgent(said, identity.agentHandle),
+        },
       );
     if (
       !["a2a", "external", "call"].includes(route.channel) &&
       (offer(askedIn(route)) ??
-        (["sms", "imessage"].includes(route.channel) && !route.group
+        (route.channel === "sms" && !route.group
           ? offer(peerKey(route))
           : null)) === "answered"
     ) {
@@ -285,7 +354,20 @@ export function createGatewayRuntime(
     ) {
       throw new Error("Gateway queue is full.");
     }
+    if (
+      !command &&
+      db
+        .prepare(
+          `SELECT count(*) n FROM jobs WHERE actor=? AND state IN ${PENDING}`,
+        )
+        .get(actorOf(route)).n >= MAX_WAITING_PER_SENDER
+    )
+      throw new Error("Gateway queue is full for this sender.");
     transaction(() => {
+      if (route.requester)
+        db.prepare("DELETE FROM placed_calls WHERE call=?").run(
+          route.conversation,
+        );
       db.prepare(
         "INSERT INTO jobs(id,thread,actor,sequence,command,payload,state) VALUES(?,?,?,?,?,?,?)",
       ).run(
@@ -358,7 +440,7 @@ export function createGatewayRuntime(
   // Approval questions go to the conversation the turn is answering. Agent
   // tasks and sponsored group members have nobody who can approve.
   function permissionFor(job, source, turnSignal) {
-    // Questions about a finished call go to the line it used.
+    // Questions about a finished call go where its reply goes.
     const route = source.replyVia ?? source;
     if (
       route.channel === "a2a" ||
@@ -369,10 +451,23 @@ export function createGatewayRuntime(
     )
       return Object.assign(async () => "reject", { unattended: true });
     let prompts = 0;
-    return ({ key, summary }, hostSignal) =>
-      permissions.ask({
+    return async ({ key, summary }, hostSignal) => {
+      // A turn waiting for a person does not hold up other conversations.
+      const work = active.get(job.id);
+      if (work) work.waiting += 1;
+      schedule();
+      try {
+        return await ask({ key, summary }, hostSignal);
+      } finally {
+        if (work) work.waiting -= 1;
+      }
+    };
+    function ask({ key, summary }, hostSignal) {
+      return permissions.ask({
         conversation: askedIn(route),
-        session: job.thread,
+        // What was said on a call is not that person's typed request, so an
+        // earlier "always" does not carry into the turn that reports it.
+        session: source.channel === "call" ? job.id : job.thread,
         actor: route.sender,
         mention: Boolean(route.group && route.groupReplyMode === "mention"),
         key,
@@ -386,12 +481,17 @@ export function createGatewayRuntime(
           reply(
             route,
             // The person must see the request exactly as it will run.
-            boundedReply(route.channel, prompt, { verbatim: true }),
+            boundedReply(
+              route.channel,
+              route.channel === "slack" ? literalSlack(prompt) : prompt,
+              { verbatim: true },
+            ),
             digest(job.id, "permission", ++prompts),
             client,
             identity,
           ),
       });
+    }
   }
 
   // A finished call is followed up on the line it used: by text for a call
@@ -405,29 +505,93 @@ export function createGatewayRuntime(
       allowedRecipients: config.outbound?.allowedRecipients ?? [],
       groupReplyMode: "auto",
     };
-    if (route.callOrigin === "dedicated_number")
-      return identity.phoneNumber?.number
-        ? { ...target, channel: "sms" }
-        : null;
+    if (
+      !recipientsAllowed(
+        target,
+        [route.sender],
+        [identity.phoneNumber?.number, identity.imessageNumber?.number],
+      )
+    )
+      return null;
+    const direct = (conversations, number) =>
+      conversations.find(
+        (item) => item.isGroup !== true && item[number] === route.sender,
+      );
+    if (route.callOrigin === "dedicated_number") {
+      if (!identity.phoneNumber?.number) return null;
+      const existing = direct(
+        await identity.listTextConversations({
+          participants: [route.sender],
+          includeGroups: false,
+          limit: 200,
+        }),
+        "remotePhoneNumber",
+      );
+      return {
+        ...target,
+        channel: "sms",
+        ...(existing ? { conversation: existing.id } : {}),
+      };
+    }
     if (
       !route.callOrigin?.endsWith("imessage_number") ||
       !identity.imessageEnabled
     )
       return null;
-    try {
-      const conversations = await identity.listIMessageConversations({
+    const existing = direct(
+      await identity.listIMessageConversations({
         participants: [route.sender],
         includeGroups: false,
-      });
-      const direct = conversations.find(
-        (item) => item.isGroup !== true && item.remoteNumber === route.sender,
-      );
-      return direct
-        ? { ...target, channel: "imessage", conversation: direct.id }
-        : null;
-    } catch {
-      return null;
-    }
+      }),
+      "remoteNumber",
+    );
+    return existing
+      ? { ...target, channel: "imessage", conversation: existing.id }
+      : null;
+  }
+
+  // Where the report of a finished call is answered, if anywhere.
+  async function callTarget(route, contact) {
+    if (!route.callOutbound) return callFollowUp(route);
+    // Nobody in a conversation asked for this call, so nobody is answered.
+    const requester = route.requester;
+    if (!requester) return null;
+    const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+    const calledRequester =
+      same(requester.sender, route.sender) ||
+      Boolean(requester.person && requester.person === contact?.id);
+    if (calledRequester) return callFollowUp(route);
+    // Someone else was called: the answer goes back to where it was asked for.
+    return {
+      ...requester,
+      allowedSenders: config.allowedSenders ?? [],
+      allowedRecipients: config.outbound?.allowedRecipients ?? [],
+      groupReplyMode: config.groupReplyMode ?? "auto",
+    };
+  }
+
+  // Remember which conversation asked for a call, for the report that follows.
+  function recordCall(callId, route) {
+    if (
+      !["email", "sms", "imessage", "whatsapp", "slack"].includes(
+        route.channel,
+      ) ||
+      route.companion ||
+      route.sponsored
+    )
+      return;
+    const {
+      memories: _memories,
+      contact: _contact,
+      deliveryContext: _delivery,
+      media: _media,
+      ...requester
+    } = route;
+    // Only a group's mention rule needs the words again.
+    if (!route.group) requester.text = "";
+    db.prepare(
+      "INSERT OR REPLACE INTO placed_calls(call,thread,payload,placed) VALUES(?,?,?,unixepoch())",
+    ).run(callId, route.thread, JSON.stringify({ ...requester, media: [] }));
   }
 
   async function processJob(job, signal) {
@@ -442,8 +606,16 @@ export function createGatewayRuntime(
     route.allowedSenders = allowedSenders;
     route.allowedRecipients = allowedRecipients;
     route.groupReplyMode = config.groupReplyMode ?? "auto";
+    if (route.replyVia) {
+      route.replyVia.allowedSenders = allowedSenders;
+      route.replyVia.allowedRecipients = allowedRecipients;
+    }
     const matches = (list, value) =>
       list.some((entry) => entry.trim().toLowerCase() === value.toLowerCase());
+    // The other party of a call this agent placed did not ask for anything.
+    const admitted = route.callOutbound
+      ? route.requester?.sender
+      : route.sender;
     if (
       (route.channel === "slack" && !config.slackEnabled) ||
       (route.sponsored && config.companionResponseMode !== "relaxed") ||
@@ -453,7 +625,8 @@ export function createGatewayRuntime(
       (!route.sponsored &&
         route.channel !== "slack" &&
         allowedSenders.length &&
-        !matches(allowedSenders, route.sender)) ||
+        admitted &&
+        !matches(allowedSenders, admitted)) ||
       (route.channel === "a2a" &&
         allowedRecipients.length &&
         !allowedRecipients.includes(route.callerId) &&
@@ -517,6 +690,7 @@ export function createGatewayRuntime(
       // messages and commands belong to that person's one session.
       if (
         !route.person &&
+        !route.requester &&
         contact?.id &&
         !route.group &&
         !route.companion &&
@@ -544,9 +718,27 @@ export function createGatewayRuntime(
         route.contact = contact;
         if (route.group) route.memories = [];
         if (route.channel === "call") {
-          const target = await callFollowUp(route);
-          if (signal.aborted) return;
-          if (target) route.replyVia = target;
+          if (!route.replyVia) {
+            const found = await callTarget(route, contact);
+            if (signal.aborted) return;
+            if (found) route.replyVia = found;
+          }
+          // A caller with no contact continues in the conversation that
+          // their answer to the follow-up will arrive in.
+          const target = route.replyVia;
+          if (
+            target?.followUp &&
+            target.conversation &&
+            !route.person &&
+            !route.requester &&
+            route.thread !== lineThread(target)
+          ) {
+            route.thread = lineThread(target);
+            db.prepare(
+              "UPDATE jobs SET thread=?, payload=? WHERE id=? AND state='queued'",
+            ).run(route.thread, JSON.stringify(route), job.id);
+            return;
+          }
         }
         const notes = delivery.unread(job);
         route.deliveryContext = describeDelivery(notes);
@@ -571,6 +763,7 @@ export function createGatewayRuntime(
           file,
           signal,
           permissionFor(job, route, signal),
+          { placedCall: (callId) => recordCall(callId, route) },
         );
         if (signal.aborted) return;
         if (route.channel === "a2a") parseA2AOutcome(answer);
@@ -622,6 +815,11 @@ export function createGatewayRuntime(
         );
       } catch (error) {
         if (route.channel !== "a2a") throw error;
+        // Nothing was submitted yet, so this delivery can be tried again.
+        if (error?.beforeSend) {
+          db.prepare("UPDATE jobs SET state='reply' WHERE id=?").run(job.id);
+          throw error;
+        }
         db.prepare("UPDATE jobs SET state='uncertain' WHERE id=?").run(job.id);
         recordFailure(
           job.id,
@@ -665,17 +863,17 @@ export function createGatewayRuntime(
   }
 
   function retry(job, signal, error) {
+    // Pi never took up the turn, so nothing can have run: it is queued again,
+    // also when the gateway is shutting down. A stopped turn is no longer
+    // running and stays stopped.
+    if (error?.started === false)
+      db.prepare(
+        "UPDATE jobs SET state='queued' WHERE id=? AND state='running'",
+      ).run(job.id);
     if (signal.aborted) return;
-    const row = db
+    const { attempts, state } = db
       .prepare("SELECT attempts,state FROM jobs WHERE id=?")
       .get(job.id);
-    const { attempts } = row;
-    let { state } = row;
-    // Pi never accepted the prompt, so nothing can have run: retry as queued.
-    if (state === "running" && error?.started === false) {
-      db.prepare("UPDATE jobs SET state='queued' WHERE id=?").run(job.id);
-      state = "queued";
-    }
     const category = failureCategory(
       error,
       state === "reply" ? "reply-delivery" : "event-processing",
@@ -685,26 +883,21 @@ export function createGatewayRuntime(
       if (JSON.parse(job.payload).channel === "a2a") {
         // Report the unsuccessful turn to the caller; task ownership and
         // current state are checked again before this transition is sent.
-        saveAnswer.run(
-          JSON.stringify({
-            intent: "fail",
-            text: "Pi could not complete this task.",
-          }),
-          job.payload,
-          job.id,
-        );
+        saveAnswer.run(FAILED_TASK, job.payload, job.id);
         return;
       }
       db.prepare("UPDATE jobs SET state='failed' WHERE id=?").run(job.id);
+      rmSync(pathFor(job.id), { force: true });
       logger.error("Inkbox Pi turn did not finish and was not rerun:", job.id);
       return;
     }
     const status = error?.statusCode;
     const permanent =
-      Number.isInteger(status) &&
-      status >= 400 &&
-      status < 500 &&
-      ![408, 409, 425, 429].includes(status);
+      error?.permanent === true ||
+      (Number.isInteger(status) &&
+        status >= 400 &&
+        status < 500 &&
+        ![408, 409, 425, 429].includes(status));
     if (!permanent && attempts < RETRIES.length) {
       db.prepare("UPDATE jobs SET attempts=attempts+1,due=? WHERE id=?").run(
         Date.now() + RETRIES[attempts],
@@ -716,11 +909,7 @@ export function createGatewayRuntime(
     ) {
       // Report the unsuccessful turn to the caller; task ownership and current
       // state are checked again before the gateway submits this transition.
-      const answer = JSON.stringify({
-        intent: "fail",
-        text: "Pi could not complete this task.",
-      });
-      saveAnswer.run(answer, job.payload, job.id);
+      saveAnswer.run(FAILED_TASK, job.payload, job.id);
     } else if (
       job.state !== "report" &&
       JSON.parse(job.payload).channel === "external"
@@ -756,10 +945,8 @@ export function createGatewayRuntime(
       for (const job of ready.all(Date.now())) {
         if (active.has(job.id)) continue;
         const workers = [...active.values()];
-        if (
-          workers.length >= CONCURRENCY + 1 ||
-          (!job.command && workers.length >= CONCURRENCY)
-        )
+        const busy = workers.filter((w) => !w.waiting).length;
+        if (busy >= CONCURRENCY + 1 || (!job.command && busy >= CONCURRENCY))
           continue;
         if (
           workers.some(
@@ -780,6 +967,7 @@ export function createGatewayRuntime(
           command: job.command,
           controller,
           promise,
+          waiting: 0,
         });
       }
       if (!closed) {

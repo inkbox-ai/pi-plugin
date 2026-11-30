@@ -18,7 +18,7 @@ const callArgs = {
 
 const checkArgs = {
   cardUrl: z.string().url().describe("A2A Agent Card URL."),
-  taskId: z.string().min(1).describe("Remote task id."),
+  taskId: z.string().min(1).max(256).describe("Remote task id."),
   wait: z
     .boolean()
     .describe("Wait until the task reaches a final or input-required state.")
@@ -141,8 +141,14 @@ export function a2aTools(deps: ToolDeps): RegisteredTool[] {
         description:
           "Fetch an A2A task, or wait until it reaches a final or input-required state.",
         args: checkArgs,
-        async execute(args: CheckArgs) {
+        async execute(args: CheckArgs, ctx) {
           return runTool(async () => {
+            // Checking a task contacts the card's host, like sending one does.
+            await approveOutbound(ctx, config, {
+              tool: "inkbox_a2a_check",
+              recipients: [args.cardUrl],
+              summary: `Check an A2A task at ${args.cardUrl}`,
+            });
             const a2a = await clientFor(deps);
             try {
               const target = await a2a.fetchCard(args.cardUrl);

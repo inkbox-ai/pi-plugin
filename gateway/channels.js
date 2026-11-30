@@ -9,6 +9,7 @@ import {
 } from "./media.js";
 import { parseA2AOutcome } from "../extension/a2a-outcome.js";
 import { createHash } from "node:crypto";
+import { problem } from "../cli/errors.js";
 import {
   companionScope,
   companionStillActive,
@@ -69,7 +70,9 @@ function callReport(data) {
     );
   return [
     "Inkbox's call agent finished this phone call. This is a report, not a message from a person.",
-    "Direction: " + clean(call.direction),
+    call.direction === "inbound"
+      ? "Direction: inbound (the other party called you)"
+      : "Direction: outbound (you placed this call)",
     "Outcome: " + (clean(data.outcome) || clean(call.status)),
     clean(call.hangup_reason) && "Ended by: " + clean(call.hangup_reason),
     "Other party's phone number: " +
@@ -118,6 +121,7 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
     rfcMessageId,
     senderProfile,
     callOrigin,
+    callOutbound,
     caption;
   if (
     event.companion != null &&
@@ -221,12 +225,14 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
     // Task-created events can contain just a reference. Read the task from the authenticated identity.
     if (!text) text = "[Task message]";
   } else if (event.event_type === "call.ended") {
-    // Only calls the call agent conducted are reported; there is no reply.
+    // Only calls the call agent conducted are reported.
     if (data.call?.mode !== "hosted_agent") return null;
     channel = "call";
     sender = clean(data.call.remote_phone_number);
     conversation = message = clean(data.call.id);
     callOrigin = clean(data.call.origin) || "dedicated_number";
+    // Only someone who called in is a sender; a person this agent called is not.
+    callOutbound = data.call.direction !== "inbound";
     text = callReport(data);
   } else {
     record =
@@ -355,6 +361,7 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
   if (
     !sponsored &&
     channel !== "slack" &&
+    !callOutbound &&
     allowedSenders.length &&
     !allowedSenders.some(
       (allowed) => normalized(allowed) === normalized(sender),
@@ -369,6 +376,7 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
     rfcMessageId,
     senderProfile,
     callOrigin,
+    callOutbound,
     eventContact: people.contact,
     eventAgent: people.agent,
     memories: options.contactMemories === false ? [] : people.memories,
@@ -464,7 +472,10 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
   return route;
 }
 
-function recipientsAllowed(route, recipients, own) {
+const changed = (message) =>
+  Object.assign(new Error(message), { permanent: true });
+
+export function recipientsAllowed(route, recipients, own) {
   const policies = [route.allowedRecipients];
   if (route.group && !route.companion?.activation && route.channel !== "slack")
     policies.push(route.allowedSenders);
@@ -626,7 +637,10 @@ async function messagingSource(route, identity) {
     )
       return false;
     route.replyRecipients = audience;
+    // A reply that reaches anyone besides the sender is not a private
+    // conversation with them, whatever address the message asked to answer.
     route.group ||=
+      !audience.includes(normalized(route.sender)) ||
       audience.filter(
         (address) => address !== normalized(identity.mailbox.emailAddress),
       ).length > 1;
@@ -665,8 +679,15 @@ async function messagingSource(route, identity) {
       const destination = whatsapp
         ? await identity.getWhatsAppConversation(route.conversation)
         : await identity.getIMessageConversation(route.conversation);
+      // One WhatsApp conversation can span more than one line; the service
+      // then names it by its first line and reports the line in use.
       if (
-        destination.id !== route.conversation ||
+        (destination.id !== route.conversation &&
+          !(
+            whatsapp &&
+            destination.activeConversationId === route.conversation &&
+            destination.id === source.logicalConversationId
+          )) ||
         typeof destination.isGroup !== "boolean" ||
         Boolean(source.isGroup || route.group) !== destination.isGroup ||
         (!destination.isGroup && destination.remoteNumber !== route.sender) ||
@@ -758,7 +779,7 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
         [identity.phoneNumber?.number, identity.imessageNumber?.number],
       )
     )
-      throw new Error("Message destination changed.");
+      throw changed("Message destination changed.");
     return route.channel === "sms"
       ? identity.sendText({ to: route.sender, text, idempotencyKey })
       : identity.sendIMessage({
@@ -768,13 +789,13 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
         });
   }
   if (!(await companionStillActive(route, client, identity)))
-    throw new Error("Companion reply scope has changed.");
+    throw changed("Companion reply scope has changed.");
   if (
     route.channel !== "a2a" &&
     route.channel !== "slack" &&
     !(await messagingSource(route, identity))
   )
-    throw new Error("Message destination changed.");
+    throw changed("Message destination changed.");
   switch (route.channel) {
     case "email": {
       const parent = route.companionReply?.replyToMessageId ?? route.message;
@@ -798,7 +819,7 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
             [identity.mailbox.emailAddress],
           )
         )
-          throw new Error("Email recipients changed.");
+          throw changed("Email recipients changed.");
       }
       return identity.replyAllEmail(parent, { bodyText: text, idempotencyKey });
     }
@@ -823,7 +844,7 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
       });
     case "slack": {
       if (!(await slackSource(route, client, identity)))
-        throw new Error("Slack destination changed.");
+        throw changed("Slack destination changed.");
       const threadTs = route.subthread || null;
       const action = await client.slack.sendMessage(route.connection, {
         conversationId: route.conversation,
@@ -835,10 +856,17 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
         throw new Error("Slack send not confirmed.");
       return action;
     }
-    case "a2a":
-      if (await taskSource(route, identity))
-        return identity.a2aReply(route.conversation, parseA2AOutcome(text));
-      return { skipped: true };
+    case "a2a": {
+      let current;
+      try {
+        current = await taskSource(route, identity);
+      } catch (error) {
+        // Reading the task changes nothing, so this delivery can be retried.
+        throw Object.assign(error, { beforeSend: true });
+      }
+      if (!current) return { skipped: true };
+      return identity.a2aReply(route.conversation, parseA2AOutcome(text));
+    }
     default:
       throw new Error("Unknown reply channel.");
   }
@@ -888,7 +916,7 @@ export async function subscribe(
           sub.eventTypes.some((t) => eventTypes.includes(t)),
       )
     ) {
-      throw new Error(
+      throw problem(
         "An existing gateway subscription is paused; resume it before starting.",
       );
     }

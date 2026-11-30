@@ -132,13 +132,25 @@ async function resolveKey(options, previous, io, clientFor) {
 
 // Phone calls to the identity are answered by Inkbox's call agent; the gateway
 // receives the transcript when a call ends.
-async function answerCalls(identity) {
-  const current = await identity.getIncomingCallAction();
-  if (current.incomingCallAction === IncomingCallAction.HOSTED_AGENT) return;
+async function answerCalls(identity, current) {
   await identity.setIncomingCallAction({
     incomingCallAction: IncomingCallAction.HOSTED_AGENT,
+    // Leaving call forwarding clears where calls were forwarded to.
+    ...(current === IncomingCallAction.FORWARD
+      ? {
+          forwardingTargetType: null,
+          forwardingPhoneNumber: null,
+          forwardingSipUri: null,
+        }
+      : {}),
   });
 }
+// Routing that someone set up on purpose and that setup must not replace
+// without being told to.
+const CHOSEN_CALL_ROUTING = {
+  [IncomingCallAction.FORWARD]: "forwarded to another number",
+  [IncomingCallAction.WEBHOOK]: "sent to your own webhook",
+};
 
 export async function configure(config, options, io, clientFor = createClient) {
   const previous = readProfile(config.home);
@@ -170,7 +182,7 @@ export async function configure(config, options, io, clientFor = createClient) {
     throw problem("The project directory does not exist.");
   }
   if (!key && io) {
-    if (await io.confirm("Create a new Inkbox identity by email?")) {
+    if (await io.confirm("Create a new Inkbox identity by email?", true)) {
       const humanEmail = await io.ask("Your email address");
       const agentHandle = requested || (await io.ask("Desired agent handle"));
       const signup = await Inkbox.signup(
@@ -223,7 +235,10 @@ export async function configure(config, options, io, clientFor = createClient) {
         identity.agentHandle +
         (identity.emailAddress ? ": " + identity.emailAddress : ""),
     );
-    if (!identity.imessageEnabled && (await io.confirm("Enable iMessage?"))) {
+    if (
+      !identity.imessageEnabled &&
+      (await io.confirm("Enable iMessage?", true))
+    ) {
       try {
         await identity.update({ imessageEnabled: true });
       } catch {
@@ -251,7 +266,7 @@ export async function configure(config, options, io, clientFor = createClient) {
     }
     if (
       !identity.phoneNumber &&
-      (await io.confirm("Provision a dedicated SMS number (paid plans)?"))
+      (await io.confirm("Provision a dedicated SMS number (paid plans)?", true))
     ) {
       try {
         await identity.provisionPhoneNumber();
@@ -265,18 +280,28 @@ export async function configure(config, options, io, clientFor = createClient) {
       io.print(
         "To opt in to SMS, text START to " + identity.phoneNumber.number,
       );
-    if (
-      (identity.phoneNumber || identity.imessageEnabled) &&
-      (await io.confirm(
-        "Let Inkbox's call agent answer phone calls to this agent?",
-        true,
-      ))
-    ) {
+    if (identity.phoneNumber || identity.imessageEnabled) {
       try {
-        await answerCalls(identity);
-        io.print(
-          "Phone calls will be answered by Inkbox's call agent. Pi receives the transcript when a call ends.",
-        );
+        const current = (await identity.getIncomingCallAction())
+          .incomingCallAction;
+        const answered =
+          "Phone calls are answered by Inkbox's call agent. Pi receives the transcript when a call ends.";
+        if (current === IncomingCallAction.HOSTED_AGENT) io.print(answered);
+        else {
+          const chosen = CHOSEN_CALL_ROUTING[current];
+          profile.answerCalls = await io.confirm(
+            chosen
+              ? "Incoming calls are currently " +
+                  chosen +
+                  ". Replace that and let Inkbox's call agent answer them?"
+              : "Let Inkbox's call agent answer phone calls to this agent?",
+            !chosen && profile.answerCalls !== false,
+          );
+          if (profile.answerCalls) {
+            await answerCalls(identity, current);
+            io.print(answered);
+          }
+        }
       } catch {
         io.print(
           "Call answering could not be set up. You can retry with setup.",
@@ -306,8 +331,23 @@ export async function configure(config, options, io, clientFor = createClient) {
     // Unattended setup trusts the Inkbox tools unless a choice was already saved.
     if (typeof profile.autoApproveInkboxTools !== "boolean")
       profile.autoApproveInkboxTools = true;
-    if (identity.phoneNumber || identity.imessageEnabled)
-      await answerCalls(identity).catch(() => {});
+    // Calls are handed to the call agent unless that was declined, or calls
+    // already go somewhere a person chose.
+    if (
+      profile.answerCalls !== false &&
+      (identity.phoneNumber || identity.imessageEnabled)
+    )
+      try {
+        const current = (await identity.getIncomingCallAction())
+          .incomingCallAction;
+        if (
+          current !== IncomingCallAction.HOSTED_AGENT &&
+          !CHOSEN_CALL_ROUTING[current]
+        )
+          await answerCalls(identity, current);
+      } catch {
+        // The identity stays usable for messaging; setup can be run again.
+      }
   }
   saveProfile(config.home, profile);
 

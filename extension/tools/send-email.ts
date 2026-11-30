@@ -49,10 +49,11 @@ export function sendEmailTools(deps: ToolDeps): RegisteredTool[] {
             await approveOutbound(ctx, config, {
               tool: "inkbox_send_email",
               recipients: all,
-              summary: `Send email to ${args.to.join(", ")}: "${args.subject}"`,
+              summary: `Send email with subject "${args.subject}"`,
               metadata: {
-                subject: args.subject,
                 attachments: args.attachmentPaths ?? [],
+                cc: args.cc?.length ?? 0,
+                bcc: args.bcc?.length ?? 0,
               },
             });
 

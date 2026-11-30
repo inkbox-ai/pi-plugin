@@ -62,7 +62,7 @@ export function contactRuleTools(deps: ToolDeps): RegisteredTool[] {
       defaultEnabled: true,
       definition: {
         description:
-          "List allow/block rules for the configured Inkbox identity's mailbox. Use before changing email sender allowlists or blocklists.",
+          "List allow/block rules for the configured Inkbox identity's mailbox. Read-only: rules are changed in Inkbox settings.",
         args: listMailContactRulesArgs,
         async execute(args: ListMailContactRulesArgs, _ctx) {
           return runTool(async () => {

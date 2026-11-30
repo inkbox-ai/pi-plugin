@@ -122,7 +122,10 @@ export function remoteTools(
               recipients: [],
               patterns: [name],
               summary:
-                "Run remote operation with arguments: " + JSON.stringify(args),
+                "Run remote operation " +
+                name +
+                " with arguments: " +
+                JSON.stringify(args),
             });
           }
           const result = await remote.call(name, args, {
