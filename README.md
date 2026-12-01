@@ -207,3 +207,6 @@ The initial package version matches the published Inkbox SDK, **0.7.42**. The ex
     ./publish.sh --prod   # publish the verified package to public npm
 
 Run the release command from the merged repository checkout. Use an npm identity with publish access to the `@inkbox` scope. A retry accepts an existing version only if its registry integrity matches the local tarball. The `pi-package` keyword makes the released npm package eligible for the [Pi package gallery](https://pi.dev/packages); there is no separate extension upload.
+
+When a PR bumps the package version, prefix its title with the new semantic version
+in backticks, followed by a colon and space: `` `0.0.0`: PR title ``.
