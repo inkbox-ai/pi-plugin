@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -21,6 +22,7 @@ import {
 } from "../gateway/index.js";
 import { parseRoute } from "../gateway/channels.js";
 import { hostProblem } from "../gateway/diagnostics.js";
+import { journalDirectory } from "../gateway/journal.js";
 import { frameInbound, systemContext } from "../gateway/prompts.js";
 
 const identity = {
@@ -195,6 +197,49 @@ test(
         "completed",
       );
     } finally {
+      await runtime.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "a hosted dispatch that cannot record its link admits no job",
+  { timeout: 5000 },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+    let turns = 0;
+    const runtime = createGatewayRuntime(
+      { home },
+      {
+        identity,
+        client: {},
+        async turn(_, route, file) {
+          turns++;
+          await writeFile(file, route.text);
+          return "Hello.";
+        },
+        async reply() {},
+      },
+    );
+    const db = new DatabaseSync(
+      join(journalDirectory({ home }, identity), "inbox.sqlite"),
+    );
+    try {
+      db.exec(
+        "CREATE TRIGGER interrupt BEFORE INSERT ON dispatches BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+      );
+      assert.throws(() => runtime.dispatch(sms("1")), /interrupted/);
+      // Nothing is left for the restart queue to run behind a quarantined delivery.
+      assert.equal(runtime.eventState("evt-1"), "unknown");
+      await delay(50);
+      assert.equal(turns, 0);
+      db.exec("DROP TRIGGER interrupt");
+      assert.equal(runtime.dispatch(sms("1")), "pending");
+      await until(() => runtime.outcome("evt-1") === "completed");
+      assert.equal(turns, 1);
+    } finally {
+      db.close();
       await runtime.close();
       await rm(home, { recursive: true, force: true });
     }

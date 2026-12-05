@@ -189,14 +189,20 @@ export function createGatewayRuntime(
     "UPDATE jobs SET state='reply', answer=?, payload=?, attempts=0, due=0 WHERE id=?",
   );
 
+  let inTransaction = false;
+  // An enclosing transaction is joined, so a hosted dispatch link commits with the job it admits.
   function transaction(write) {
+    if (inTransaction) return write();
     db.exec("BEGIN IMMEDIATE");
+    inTransaction = true;
     try {
       write();
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
+    } finally {
+      inTransaction = false;
     }
   }
 
@@ -432,10 +438,12 @@ export function createGatewayRuntime(
     ).run();
     if (db.prepare("SELECT count(*) n FROM dispatches").get().n >= 20000)
       throw new Error("Delivery receipt capacity reached.");
-    const { job } = admit(event);
-    db.prepare(
-      "INSERT INTO dispatches(event,job,received) VALUES(?,?,unixepoch())",
-    ).run(event.id, job ?? null);
+    transaction(() => {
+      const { job } = admit(event);
+      db.prepare(
+        "INSERT INTO dispatches(event,job,received) VALUES(?,?,unixepoch())",
+      ).run(event.id, job ?? null);
+    });
     return outcome(event.id);
   }
 
