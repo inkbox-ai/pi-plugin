@@ -19,14 +19,19 @@ function describeCall(name: string, input: Record<string, unknown>): string {
   return "use " + name + " with " + JSON.stringify(input);
 }
 
-// Loaded only into a Pi process the gateway starts for one incoming event.
+const SAVED = Symbol.for("inkbox.pi.turn");
+const saved = globalThis as { [SAVED]?: string };
+
+// Loaded only into a Pi process the gateway starts, for one incoming event or
+// for chat. Pi loads it again for each session a chat process switches to.
 export default function gatewayTurn(pi: ExtensionAPI) {
-  const raw = process.env.INKBOX_PI_TURN;
+  const raw = process.env.INKBOX_PI_TURN ?? saved[SAVED];
   // Without the turn description nothing would gate Pi's own tools.
   if (!raw)
     throw new Error("This extension is loaded only by the Inkbox gateway.");
   // Keep the turn description out of the environment of commands the agent runs.
   delete process.env.INKBOX_PI_TURN;
+  saved[SAVED] = raw;
   const turn = JSON.parse(raw) as {
     context: string;
     attended: boolean;

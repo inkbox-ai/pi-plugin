@@ -227,6 +227,9 @@ export function loadConfig(env = process.env) {
     identity,
     publicUrl,
     port,
+    // Events arrive on the loopback listener only: no tunnel and no subscriptions.
+    localDelivery:
+      env.INKBOX_DELIVERY_MODE?.trim().toLowerCase() === "local",
     groupReplyMode,
     companionResponseMode,
     slackEnabled,

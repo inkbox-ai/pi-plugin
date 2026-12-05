@@ -94,7 +94,7 @@ export function createContactResolver(client, now = Date.now) {
 
 /** The card shown to the agent: the address-book record, else what the event resolved. */
 export async function describeSender(route, resolveContact) {
-  if (route.channel === "a2a" || route.channel === "external") return null;
+  if (["a2a", "external", "computer"].includes(route.channel)) return null;
   const found =
     route.channel === "slack" ? null : await resolveContact(route.sender);
   if (found) return found;

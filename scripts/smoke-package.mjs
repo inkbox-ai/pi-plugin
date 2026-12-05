@@ -95,10 +95,18 @@ try {
     { cwd: workspace, env },
   );
   assert.match(help.stdout, /bootstrap/);
-  // The gateway runs in plain Node, without the extension loader Pi supplies.
+  // The gateway and the hosted runtime run in plain Node, without the
+  // extension loader Pi supplies.
   await promisify(execFile)(
     process.execPath,
-    ["--input-type=module", "-e", 'await import("@inkbox/pi-plugin/runtime")'],
+    [
+      "--input-type=module",
+      "-e",
+      `const runtime = await import("@inkbox/pi-plugin/runtime");
+      for (const name of ["startGateway", "createGatewayRuntime", "createChatHost",
+        "writeManagedModels", "hostedDiagnostics", "loadConfig", "webhookHandler"])
+        if (typeof runtime[name] !== "function") throw new Error("Missing export: " + name);`,
+    ],
     { cwd: join(env.PI_CODING_AGENT_DIR, "npm"), env },
   );
   child = spawn(pi, ["--mode", "rpc", "--no-session"], {

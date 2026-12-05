@@ -12,12 +12,10 @@ const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 const sdk = manifest.dependencies["@inkbox/sdk"];
 if (!/^\d+\.\d+\.\d+$/.test(sdk))
   throw new Error("Pin an exact published SDK version.");
-const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
-if (
-  lock.version !== manifest.version ||
-  lock.packages[""].version !== manifest.version ||
-  lock.packages["node_modules/@inkbox/sdk"].version !== sdk
-) {
+const locked = readFileSync("pnpm-lock.yaml", "utf8").match(
+  /\n {6}'@inkbox\/sdk':\n {8}specifier: (\S+)\n {8}version: (\S+)\n/,
+);
+if (locked?.[1] !== sdk || locked[2] !== sdk) {
   throw new Error("Release manifest and lockfile versions do not agree.");
 }
 const registry = "https://registry.npmjs.org/";

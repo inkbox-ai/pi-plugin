@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import { loadConfig } from "../cli/config.js";
+import { hostedDiagnostics } from "../gateway/hosted-diagnostics.js";
 import { createInkboxRuntime } from "./client.ts";
 import { createVaultRuntime } from "./vault.ts";
 import { assertSafeIds, boundedOutput, sendsLocalFile } from "./ids.ts";
@@ -130,7 +131,11 @@ export function registerInkbox(
         args: {},
         description:
           "Show configuration status and enabled tools without displaying credentials.",
-        execute: async () => JSON.stringify(status()),
+        execute: async () =>
+          JSON.stringify(
+            hostedDiagnostics(config.identity, "pi", config.signingKey) ??
+              status(),
+          ),
       },
     },
     {

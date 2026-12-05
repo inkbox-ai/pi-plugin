@@ -35,7 +35,7 @@ import {
   waitsForTranscript,
 } from "./media.js";
 import { boundedReply } from "./reply-limits.js";
-import { failureCategory } from "./diagnostics.js";
+import { failureCategory, modelFailureCode } from "./diagnostics.js";
 import { problem } from "../cli/errors.js";
 import { describeDelivery, openDeliveryJournal } from "./delivery-journal.js";
 import { deliveryNotification } from "./delivery.js";
@@ -135,7 +135,8 @@ export function createGatewayRuntime(
         thread TEXT PRIMARY KEY, revision TEXT NOT NULL, actor TEXT, sequence INTEGER
       );
       CREATE TABLE IF NOT EXISTS placed_calls(call TEXT PRIMARY KEY, thread TEXT NOT NULL, payload TEXT NOT NULL, placed INTEGER NOT NULL);
-      DELETE FROM placed_calls WHERE placed < unixepoch() - 604800`);
+      DELETE FROM placed_calls WHERE placed < unixepoch() - 604800;
+      CREATE TABLE IF NOT EXISTS dispatches(event TEXT PRIMARY KEY, job TEXT, quarantined INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL)`);
     db.exec("BEGIN IMMEDIATE");
     // A turn the last process left running is never run again. An agent that
     // sent a task is told so; other turns are left for the operator.
@@ -200,24 +201,29 @@ export function createGatewayRuntime(
   }
 
   function acceptVerified(event) {
+    return admit(event).result;
+  }
+
+  // The job is the work this event's outcome follows; none when it needs no turn.
+  function admit(event) {
     if (closed) throw new Error("Gateway closed.");
     if (typeof event?.id !== "string" || !event.id || event.id.length > 256)
       throw new Error("Missing event identifier.");
-    if (
-      db.prepare("SELECT 1 FROM receipts WHERE event=?").get(event.id) ||
-      delivery.isEarly(event.id)
-    )
-      return "duplicate";
+    const receipt = db
+      .prepare("SELECT job FROM receipts WHERE event=?")
+      .get(event.id);
+    if (receipt) return { result: "duplicate", job: receipt.job };
+    if (delivery.isEarly(event.id)) return { result: "duplicate" };
     if (event.event_type === "message.transcription_finished") {
       const source = completionSource(event);
-      if (!source) return "ignored";
+      if (!source) return { result: "ignored" };
       const updated = db
         .prepare(
           "UPDATE jobs SET due=0 WHERE state='queued' AND id IN (SELECT job FROM media_wait WHERE source=?)",
         )
         .run(source);
       if (updated.changes) schedule();
-      return updated.changes ? "accepted" : "ignored";
+      return { result: updated.changes ? "accepted" : "ignored" };
     }
     const notice = deliveryNotification(event, identity);
     if (notice) {
@@ -243,13 +249,13 @@ export function createGatewayRuntime(
           delivery.defer(event.id, notice.channel, notice.message);
         }
       });
-      return "accepted";
+      return { result: "accepted" };
     }
     const route =
       event.event_type === "inbound.received"
         ? externalRoute(event, config.allowedSenders)
         : parseRoute(event, identity, config.allowedSenders, config);
-    if (!route) return "ignored";
+    if (!route) return { result: "ignored" };
     // The report of a call this agent placed belongs to whoever asked for it.
     if (route.channel === "call" && route.callOutbound) {
       const placed = db
@@ -294,7 +300,7 @@ export function createGatewayRuntime(
         event.id,
         id,
       );
-      return "duplicate";
+      return { result: "duplicate", job: id };
     }
     if (
       route.status === "existing-thread" &&
@@ -303,7 +309,7 @@ export function createGatewayRuntime(
         .prepare(`SELECT 1 FROM jobs WHERE thread=? AND state IN ${PENDING}`)
         .get(route.thread)
     )
-      return "ignored";
+      return { result: "ignored" };
     // While an approval question is open, the asker's next message answers
     // it. A question about a finished call is asked on that person's line.
     const said = route.control ?? route.text;
@@ -320,7 +326,7 @@ export function createGatewayRuntime(
         },
       );
     if (
-      !["a2a", "external", "call"].includes(route.channel) &&
+      !["a2a", "external", "call", "computer"].includes(route.channel) &&
       (offer(askedIn(route)) ??
         (route.channel === "sms" && !route.group
           ? offer(peerKey(route))
@@ -335,7 +341,7 @@ export function createGatewayRuntime(
           id,
         );
       });
-      return "accepted";
+      return { result: "accepted", job: id };
     }
     const text = commandText(route);
     const command = COMMANDS.has(text) ? text : null;
@@ -346,7 +352,7 @@ export function createGatewayRuntime(
         route.sponsored ||
         route.companion)
     )
-      return "ignored";
+      return { result: "ignored" };
     if (
       db.prepare(`SELECT count(*) n FROM jobs WHERE state IN ${PENDING}`).get()
         .n >=
@@ -392,7 +398,45 @@ export function createGatewayRuntime(
       );
     });
     schedule();
-    return "accepted";
+    return { result: "accepted", job: id };
+  }
+
+  const PENDING_STATES = ["queued", "running", "reply", "sending", "report"];
+
+  // A hosted delivery's outcome, in the vocabulary of the delivery owner.
+  function outcome(eventId) {
+    const row = db
+      .prepare(
+        `SELECT d.job, d.quarantined, j.state, x.category FROM dispatches d
+        LEFT JOIN jobs j ON j.id=d.job LEFT JOIN diagnostics x ON x.job=d.job WHERE d.event=?`,
+      )
+      .get(eventId);
+    if (!row) return "absent";
+    if (row.quarantined) return "failed";
+    if (!row.job) return "completed";
+    if (PENDING_STATES.includes(row.state)) return "pending";
+    if (["done", "ignored", "canceled"].includes(row.state)) return "completed";
+    if (row.state === "failed") {
+      const code = modelFailureCode(row.category);
+      return code ? { state: "failed", code } : "failed";
+    }
+    return "uncertain";
+  }
+
+  function dispatch(event) {
+    const known = outcome(event.id);
+    if (known !== "absent") return known;
+    db.prepare(
+      `DELETE FROM dispatches WHERE received < unixepoch() - 1209600 AND (quarantined=1 OR job IS NULL
+      OR job IN (SELECT id FROM jobs WHERE state IN ('done','ignored','canceled','failed')))`,
+    ).run();
+    if (db.prepare("SELECT count(*) n FROM dispatches").get().n >= 20000)
+      throw new Error("Delivery receipt capacity reached.");
+    const { job } = admit(event);
+    db.prepare(
+      "INSERT INTO dispatches(event,job,received) VALUES(?,?,unixepoch())",
+    ).run(event.id, job ?? null);
+    return outcome(event.id);
   }
 
   // A control can preempt the requester's own model turn. It cannot cancel, clear,
@@ -446,6 +490,7 @@ export function createGatewayRuntime(
       route.channel === "a2a" ||
       route.channel === "external" ||
       route.channel === "call" ||
+      route.channel === "computer" ||
       route.companion ||
       route.sponsored
     )
@@ -624,6 +669,7 @@ export function createGatewayRuntime(
         !allowedRecipients.length) ||
       (!route.sponsored &&
         route.channel !== "slack" &&
+        route.channel !== "computer" &&
         allowedSenders.length &&
         admitted &&
         !matches(allowedSenders, admitted)) ||
@@ -786,7 +832,7 @@ export function createGatewayRuntime(
     if (closed || signal.aborted) return;
     // A finished call is answered on the line it used.
     const destination = route.replyVia ?? route;
-    if (destination.channel === "external" || destination.channel === "call") {
+    if (["external", "call", "computer"].includes(destination.channel)) {
       // A capture turn has no conversation to answer; the agent acted through tools.
       db.prepare("UPDATE jobs SET state='done', payload=NULL WHERE id=?").run(
         job.id,
@@ -990,6 +1036,27 @@ export function createGatewayRuntime(
       schedule();
     },
     acceptVerified,
+    dispatch,
+    outcome,
+    quarantine(eventId) {
+      if (outcome(eventId) === "pending")
+        throw new Error("Delivery still has active work.");
+      db.prepare("UPDATE dispatches SET quarantined=1 WHERE event=?").run(
+        eventId,
+      );
+    },
+    activity() {
+      const counts = { pending: 0, uncertain: 0 };
+      for (const row of db
+        .prepare(
+          "SELECT j.state, count(*) n FROM dispatches d JOIN jobs j ON j.id=d.job WHERE d.quarantined=0 GROUP BY j.state",
+        )
+        .all()) {
+        if (PENDING_STATES.includes(row.state)) counts.pending += row.n;
+        else if (row.state === "uncertain") counts.uncertain += row.n;
+      }
+      return counts;
+    },
     eventState(eventId) {
       return (
         db
