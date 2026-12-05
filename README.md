@@ -8,7 +8,7 @@ You need Node.js 22.19 or newer, [Pi](https://pi.dev/) on your PATH, and a model
 
 **From a source checkout:**
 
-    npm ci
+    corepack pnpm install --frozen-lockfile
     pi install "$PWD"
     node bin/inkbox-pi.js setup
 
@@ -95,6 +95,10 @@ Phone calls are conducted by Inkbox’s call agent, not by Pi. Pi starts a call 
 - **What was said on a call is not a typed request.** An earlier “always allow” does not carry into a call report, so a Pi tool in that turn asks again.
 - Realtime voice from Pi itself is not included.
 
+### Computers
+
+When a `computer.*` event about one of the agent's computers reaches the gateway (`computer.created`, `started`, `stopped`, `paused`, `resumed`, `failed` or `deleted`), Pi gets a report with the computer ID, its state and any failure category. Each computer has its own session, so repeat events about it share history and never mix into a person's conversation. Nobody can approve actions in that turn, the sender allowlist does not apply, and the reply is not sent anywhere: Pi acts through its tools or replies `[SILENT]`. The gateway does not subscribe to these events itself; add the ones you want to its subscription.
+
 ### Who the agent is talking to
 
 Pi receives each incoming message with a routing tag on its first line:
@@ -172,7 +176,7 @@ Pi receives the caption and bounded file descriptions, not arbitrary attachment 
 
 ## Updating and removing
 
-For an npm installation, run `pi update --extensions`, use `/reload` in an open Pi session, then run `inkbox-pi restart` if the gateway is in use. For a source checkout, update the checkout and run `npm ci` before reloading and restarting. Use the path from `/inkbox` if you do not have the launcher on PATH.
+For an npm installation, run `pi update --extensions`, use `/reload` in an open Pi session, then run `inkbox-pi restart` if the gateway is in use. For a source checkout, update the checkout and run `corepack pnpm install --frozen-lockfile` before reloading and restarting. Use the path from `/inkbox` if you do not have the launcher on PATH.
 
 Before removing the package, run `inkbox-pi uninstall` to stop and remove the background service. Then run `pi remove npm:@inkbox/pi-plugin` (or pass the original source path for a local install) and `/reload`. This preserves your profile and conversation history. If you used `install.sh`, you can also remove its `inkbox-pi` symlink from your bin directory.
 
@@ -198,6 +202,17 @@ The same configuration accepts `tools`, `outbound`, `allowedSenders`, `autoAllow
 Call `runtime.acceptVerified(event)` to admit an event, then inspect `runtime.eventState(event.id)` to distinguish queued work from a delivered reply or a failure. Admission alone is not a delivery receipt. If a job fails, `runtime.lastFailure(event.id)` returns its most recent sanitized failure category and attempt number. Watch `runtime.failed` for a fatal runtime error and await `runtime.close()` on shutdown.
 
 A signed `inbound.received` event with an agent handler runs in a session dedicated to its source, without tools and without approval questions. If `INKBOX_PI_ALLOWED_SENDERS` is set, include the source ID to accept its events. Request bodies up to 64 KiB are passed as data; a completed analysis is available through `runtime.eventResult(event.id)`, not sent to the requester. With the standalone gateway, use `inkbox-pi event EVENT_ID` with the outer webhook event ID to inspect its local result or delivery state. `inkbox-pi doctor` also reports local job counts separately from background-service readiness. Script handlers are not executed. Unsupported handlers and exhausted processing retries are reported against the originating delivery.
+
+### Hosted runtime
+
+A hosting platform that delivers events, manages webhook subscriptions and provides a model gateway uses the same exports:
+
+- `loadConfig()` reads the profile and environment. `INKBOX_DELIVERY_MODE=local` sets `localDelivery`.
+- `startGateway({ ...config, localDelivery: true, subscriptionsManagedExternally: true, admitVerified })` listens on `127.0.0.1` at the fixed `port`, opens no tunnel and changes no subscriptions. Each signed event is passed to `admitVerified({ provider, verified, eventType, requestId, body, headers })`, whose answer goes to the sender: `false` is a 500, and `{ status, body }` is returned as given. The platform then runs the admitted event with `gateway.dispatchVerified(eventId, event)`.
+- `gateway.eventState(eventId)` is `absent`, `pending`, `completed`, `failed`, `uncertain`, or `{ state: "failed", code }` when the model provider refused the turn (`model_auth_failed`, `model_quota_exceeded` or `model_unavailable`). A call report stays `pending` until its follow-up is sent. A turn interrupted by a restart is `uncertain`, since it may already have acted; `gateway.quarantineDelivery(eventId)` settles it as failed and is refused while the delivery still has work. `gateway.activity()` counts `pending` and `uncertain` deliveries, and `gateway.ready()` reports the listener.
+- `writeManagedModels({ provider, baseUrl, apiKey, models, model })` adds an `inkbox` provider for the gateway to Pi's `models.json` (Responses API for `openai`, Messages API for `anthropic`; `baseUrl` ends in `/v1`) and makes `model` Pi's default, keeping other providers and settings.
+- `createChatHost({ ...config, models, instructions })` runs chat turns in one long-lived `pi --mode rpc` process: `start({ run_id, session_id, prompt, model, options: { tool_policy } })`, `poll(runId, after)`, `respond(runId, requestId, { decision })`, `cancel(runId)`, `release(runId)`, `activity()` and `close()`. Runs are taken one at a time, each resuming the session kept for its `session_id`. Tools that would ask are approved through `poll` requests unless `tool_policy` is `yolo`.
+- With `INKBOX_HOSTED_MODE=1`, `inkbox-pi doctor` and `inkbox_doctor` report the platform's recent runtime report from `INKBOX_DIAGNOSTICS_FILE` instead of local webhook settings; `hostedDiagnostics()` returns the same checks.
 
 ## Releases
 

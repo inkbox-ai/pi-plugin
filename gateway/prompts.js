@@ -50,6 +50,8 @@ const CALL_REPORT =
   "This turn is the report of a finished phone call, not a message from a person.";
 const A2A_TASK =
   "This turn is a task from another agent, not a conversation with a person.";
+const COMPUTER_REPORT =
+  "This turn is a report about one of your computers, not a message from a person. Your reply is not delivered to anyone.";
 
 const lineName = (route) => (route.channel === "sms" ? "SMS" : "iMessage");
 // Who receives the reply to a call report: the other party on the line the
@@ -66,6 +68,7 @@ function turnNote(facts, route) {
       : UNATTENDED;
   const nobody = facts.yolo ? "" : " " + unattended;
   if (route.channel === "a2a") return A2A_TASK + nobody;
+  if (route.channel === "computer") return COMPUTER_REPORT + nobody;
   if (route.channel === "call")
     return (
       CALL_REPORT +
@@ -191,6 +194,12 @@ export function frameInbound(route) {
         (route.conversation ? " task_id=" + token(route.conversation) : "") +
         "]",
       neutralize(route.text),
+    ].join("\n");
+  if (route.channel === "computer")
+    return [
+      "[inkbox:computer computer_id=" + token(route.conversation) + "]",
+      neutralize(route.text),
+      "Your reply to this report is not delivered to anyone, so act only through your tools; when nothing needs doing, reply with exactly [SILENT].",
     ].join("\n");
   if (route.channel === "call")
     return [
