@@ -88,7 +88,7 @@ const userTexts = (request) =>
         : message.content.filter((part) => part.type === "text").map((part) => part.text),
     );
 
-async function fixture(t, provider = "anthropic") {
+async function fixture(t, provider = "anthropic", { signingKeyConfigured = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), "pi-native-"));
   const workspace = join(home, "workspace");
   const agentDir = join(home, "agent");
@@ -124,7 +124,7 @@ async function fixture(t, provider = "anthropic") {
       return json([identity]);
     if (url.pathname === "/api/v1/identities/fixture") return json(identity);
     if (url.pathname === "/api/v1/identities/fixture/signing-key")
-      return json({ configured: true });
+      return json({ configured: signingKeyConfigured });
     if (url.pathname.startsWith("/api/v1/slack/")) return json({ connections: [] });
     json({ detail: "Unexpected fixture request: " + url.pathname }, 404);
   });
@@ -272,10 +272,10 @@ test(
 );
 
 test(
-  "a hosted gateway listens locally, leaves subscriptions alone and runs admitted computer reports",
+  "a hosted gateway without an identity signing key listens locally, leaves subscriptions alone and runs admitted computer reports",
   { timeout: 120_000 },
   async (t) => {
-    const { config, requests, script } = await fixture(t);
+    const { config, requests, script } = await fixture(t, "anthropic", { signingKeyConfigured: false });
     const probe = createServer();
     probe.listen(0, "127.0.0.1");
     await once(probe, "listening");

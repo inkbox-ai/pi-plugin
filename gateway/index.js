@@ -113,7 +113,8 @@ export async function startGateway(config) {
     throw startupProblem("identity verification", error);
   }
   try {
-    if (!(await signingKeyReady(config, identity)))
+    // Local delivery is signed with the hosting platform's delivery key, not the identity's.
+    if (!config.localDelivery && !(await signingKeyReady(config, identity)))
       throw problem(
         "Webhook signing key is missing or has changed. Rerun inkbox-pi setup before starting the gateway.",
       );
