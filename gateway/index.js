@@ -15,10 +15,18 @@ import {
 import { subscribe } from "./channels.js";
 import { createGatewayRuntime } from "./runtime.js";
 export { createGatewayRuntime };
+export { createChatHost } from "./chat.js";
+export { hostedDiagnostics } from "./hosted-diagnostics.js";
+export { MANAGED_PROVIDER, writeManagedModels } from "./models.js";
+export { loadConfig } from "../cli/config.js";
 
 const BODY_LIMIT = 2 * 1024 * 1024;
 
-export function webhookHandler(signingKey, acceptVerified) {
+/**
+ * With `admitVerified`, each verified event is handed to the delivery owner,
+ * which answers the sender, instead of being queued here.
+ */
+export function webhookHandler(signingKey, acceptVerified, admitVerified) {
   return async (req, res) => {
     const end = (code) => {
       res.writeHead(code);
@@ -60,8 +68,22 @@ export function webhookHandler(signingKey, acceptVerified) {
         typeof event.event_type !== "string"
       )
         return end(400);
-      acceptVerified(event);
-      end(202);
+      if (!admitVerified) {
+        acceptVerified(event);
+        return end(202);
+      }
+      const admission = await admitVerified({
+        provider: "inkbox",
+        verified: true,
+        eventType: event.event_type,
+        requestId: req.headers["x-inkbox-request-id"],
+        body: event,
+        headers: req.headers,
+      });
+      if (!admission) return end(500);
+      if (typeof admission !== "object") return end(202);
+      res.writeHead(admission.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(admission.body));
     } catch (error) {
       if (!res.headersSent)
         end(error instanceof InvalidExternalEvent ? 400 : 503);
@@ -78,6 +100,10 @@ export async function startGateway(config) {
   ) {
     throw problem("A public URL needs HTTPS and a fixed local port.");
   }
+  if (config.localDelivery && (config.publicUrl || !config.port))
+    throw problem(
+      "Local delivery needs a fixed local port and no public URL.",
+    );
   const client = createClient(config.apiKey, config.baseUrl);
   await checkPiModel(config);
   let runtime, identity;
@@ -87,7 +113,8 @@ export async function startGateway(config) {
     throw startupProblem("identity verification", error);
   }
   try {
-    if (!(await signingKeyReady(config, identity)))
+    // Local delivery is signed with the hosting platform's delivery key, not the identity's.
+    if (!config.localDelivery && !(await signingKeyReady(config, identity)))
       throw problem(
         "Webhook signing key is missing or has changed. Rerun inkbox-pi setup before starting the gateway.",
       );
@@ -100,14 +127,18 @@ export async function startGateway(config) {
   try {
     runtime = createGatewayRuntime(
       config,
-      { client, identity },
+      { client, identity, ...(config.logger ? { logger: config.logger } : {}) },
       { paused: true, slackConnected },
     );
   } catch (error) {
     throw startupProblem("state initialization", error);
   }
   const server = createServer(
-    webhookHandler(config.signingKey, runtime.acceptVerified),
+    webhookHandler(
+      config.signingKey,
+      runtime.acceptVerified,
+      config.admitVerified,
+    ),
   );
   server.requestTimeout = 15_000;
   let listener,
@@ -133,9 +164,9 @@ export async function startGateway(config) {
   try {
     server.listen(config.port ?? 0, "127.0.0.1");
     await once(server, "listening");
-    let publicUrl = config.publicUrl;
+    let publicUrl = config.publicUrl ?? "";
     let failed = runtime.failed;
-    if (!publicUrl) {
+    if (!publicUrl && !config.localDelivery) {
       stage = "tunnel connection";
       const connected = Promise.withResolvers();
       listener = await connect(client, {
@@ -175,11 +206,33 @@ export async function startGateway(config) {
       }
       publicUrl = listener.publicUrl;
     }
-    const webhook = new URL("/webhook", publicUrl).href;
-    stage = "webhook subscription setup";
-    await subscribe(client, identity, webhook, config);
+    if (!config.localDelivery && !config.subscriptionsManagedExternally) {
+      stage = "webhook subscription setup";
+      await subscribe(
+        client,
+        identity,
+        new URL("/webhook", publicUrl).href,
+        config,
+      );
+    }
     runtime.start();
-    return { publicUrl, failed, close };
+    return {
+      publicUrl,
+      identity,
+      failed,
+      close,
+      ready: () => server.listening && !stopping,
+      async dispatchVerified(id, event) {
+        if (!event?.verified || event.provider !== "inkbox")
+          throw new Error("Verified Inkbox admission is required.");
+        if (event.body?.id !== id)
+          throw new Error("The delivery and its event disagree.");
+        return runtime.dispatch(event.body);
+      },
+      eventState: runtime.outcome,
+      quarantineDelivery: runtime.quarantine,
+      activity: runtime.activity,
+    };
   } catch (error) {
     await close();
     throw startupProblem(stage, error);

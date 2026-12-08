@@ -7,6 +7,10 @@ const descriptions = {
     "No usable Pi model was selected. Select a model in Pi before starting the gateway.",
   "pi-auth":
     "Pi model credentials are unavailable. Log in with Pi or configure the model credential for this service.",
+  "pi-quota":
+    "The model provider refused the request because the account is out of quota or credit.",
+  "pi-unavailable":
+    "The model provider is unavailable or rate limited. Try again later.",
   "pi-timeout": "Pi timed out. Check the model connection and configuration.",
   "pi-incomplete": "Pi returned an incomplete or interrupted answer.",
   "pi-protocol":
@@ -14,6 +18,30 @@ const descriptions = {
   "pi-turn":
     "Pi could not complete its turn. Check model access with inkbox-pi doctor.",
 };
+
+const MODEL_FAILURES = {
+  "pi-auth": "model_auth_failed",
+  "pi-quota": "model_quota_exceeded",
+  "pi-unavailable": "model_unavailable",
+};
+const QUOTA =
+  /insufficient[_ ]quota|quota[_ ]exceeded|exceeded your current quota|credit balance is too low|insufficient[_ ](?:balance|credits?|funds)|spending limit|payment[_ ]required|\b402\b/i;
+const AUTH =
+  /unauthori[sz]ed|authentication|invalid.api.key|incorrect api key|no api key|permission[_ ]error|\b40[13]\b/i;
+const UNAVAILABLE =
+  /rate[_ ]limit|overloaded|temporarily unavailable|service unavailable|internal server error|bad gateway|gateway timeout|\b(?:429|5\d\d)\b/i;
+
+/** The category of a model error Pi reported, or the fallback when it is not a provider refusal. */
+export function modelProblem(detail, fallback = "pi-turn") {
+  if (QUOTA.test(detail)) return "pi-quota";
+  if (AUTH.test(detail)) return "pi-auth";
+  if (UNAVAILABLE.test(detail)) return "pi-unavailable";
+  return fallback;
+}
+
+export function modelFailureCode(category) {
+  return MODEL_FAILURES[category];
+}
 
 export function hostProblem(category) {
   return Object.assign(problem(descriptions[category]), { category });

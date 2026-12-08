@@ -24,6 +24,27 @@ export function permissionRequest(key, summary) {
   return JSON.stringify({ key, summary });
 }
 
+/** The approval a permission dialog asks for, bounded for a person to read. */
+export function parsePermission(placeholder) {
+  const request = JSON.parse(placeholder);
+  const summary =
+    typeof request?.summary === "string" ? printable(request.summary) : "";
+  if (typeof request?.key !== "string" || !request.key || !summary)
+    throw new Error("Invalid permission request.");
+  // Say so when the person cannot see everything they would approve.
+  const hidden = summary.length - SUMMARY_LIMIT;
+  return {
+    key: boundedKey(request.key),
+    summary:
+      hidden > 0
+        ? summary.slice(0, SUMMARY_LIMIT) +
+          "… [" +
+          hidden +
+          " more characters not shown]"
+        : summary,
+  };
+}
+
 /**
  * Drives one Pi turn over RPC. The only dialog forwarded out of the process is
  * this package's own permission question; any other dialog is cancelled.
@@ -46,24 +67,8 @@ export function createTurnRpc(stdin, signal, askPermission) {
     )
       return send({ ...response, cancelled: true });
     try {
-      const request = JSON.parse(event.placeholder);
-      const summary =
-        typeof request?.summary === "string" ? printable(request.summary) : "";
-      if (typeof request?.key !== "string" || !request.key || !summary)
-        throw new Error("Invalid permission request.");
-      // Say so when the person cannot see everything they would approve.
-      const hidden = summary.length - SUMMARY_LIMIT;
       const answer = await askPermission(
-        {
-          key: boundedKey(request.key),
-          summary:
-            hidden > 0
-              ? summary.slice(0, SUMMARY_LIMIT) +
-                "… [" +
-                hidden +
-                " more characters not shown]"
-              : summary,
-        },
+        parsePermission(event.placeholder),
         signal,
       );
       send({

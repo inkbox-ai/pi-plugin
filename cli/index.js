@@ -14,6 +14,7 @@ import { prompts } from "./prompts.js";
 import { service, serviceStatus, servicePiCommand } from "./service.js";
 import { problem } from "./errors.js";
 import { checkPiModel } from "../gateway/preflight.js";
+import { hostedDiagnostics } from "../gateway/hosted-diagnostics.js";
 
 const HELP = `inkbox-pi — Inkbox for the Pi coding agent
 
@@ -70,6 +71,11 @@ function printIdentity(id) {
 }
 
 async function doctor(config) {
+  const hosted = hostedDiagnostics(config.identity, "pi", config.signingKey);
+  if (hosted) {
+    console.log(JSON.stringify(hosted, null, 2));
+    return hosted.ready ? 0 : 1;
+  }
   const version = hostVersion(config);
   console.log(
     "Pi: " + (version || "not available (check INKBOX_PI_BIN and PATH)"),

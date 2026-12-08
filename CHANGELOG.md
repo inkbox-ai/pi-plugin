@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.43]
+
+- Route `computer.*` events about the agent's own computers to one session per computer, keyed by its computer ID. Repeat events share history and never mix into a contact's conversation. These turns run unattended and send no reply.
+- Add a hosted mode to `startGateway`: `localDelivery` listens on loopback only with no tunnel, `subscriptionsManagedExternally` leaves webhook subscriptions alone, and `admitVerified` hands each signed event to the delivery owner. The returned gateway adds `dispatchVerified`, `eventState`, `quarantineDelivery`, `activity` and `ready`. A delivery is pending until its turn is answered, including a call report's follow-up, and a turn the model provider refused fails with `model_auth_failed`, `model_quota_exceeded` or `model_unavailable`. `loadConfig` reads `INKBOX_DELIVERY_MODE=local`. With `localDelivery`, the gateway starts without the identity's own webhook signing key, since the hosting platform signs each delivery.
+- Add `writeManagedModels`, which adds a model gateway to Pi's `models.json` as a custom provider for OpenAI or Anthropic models and selects one as Pi's default. OpenAI models send every tool with an explicit `strict` flag.
+- Add `createChatHost`, which runs chat turns with start, poll, respond and cancel in one long-lived Pi RPC process instead of a Pi process per turn.
+- `inkbox-pi doctor` and `inkbox_doctor` report the hosting platform's runtime status when `INKBOX_HOSTED_MODE=1`; `hostedDiagnostics` returns the same checks.
+- Classify model quota and availability failures of gateway turns as well as credential failures.
+- Ship `pnpm-lock.yaml` and a `build` script. Tests now include native host contract tests against Pi 1.6.0 and a smoke test of the packed hosted runtime.
+
 ## [0.7.42]
 
 - Add native Pi messaging tools and skills backed by Inkbox SDK 0.7.42.

@@ -35,6 +35,31 @@ const slackEvents = [
   "slack.thread_reply_received",
 ];
 const taskEvents = ["a2a.task.created", "a2a.task.message"];
+export const computerEvents = [
+  "computer.created",
+  "computer.started",
+  "computer.stopped",
+  "computer.paused",
+  "computer.resumed",
+  "computer.failed",
+  "computer.deleted",
+];
+
+// A lifecycle change of one of this agent's computers, told as a report.
+function computerReport(event) {
+  const data = event.data;
+  return [
+    "One of your computers changed state. This is a report, not a message from a person.",
+    "Event: " + event.event_type,
+    "Computer: " + clean(data.computer_id),
+    clean(data.state) && "State: " + clean(data.state),
+    clean(data.failure_category) &&
+      "Failure category: " + clean(data.failure_category),
+    clean(event.timestamp) && "Time: " + clean(event.timestamp),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 const callParty = { local: "Agent", remote: "Other party" };
 // What a finished call leaves for the agent: the outcome, the transcript and
@@ -234,6 +259,13 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
     // Only someone who called in is a sender; a person this agent called is not.
     callOutbound = data.call.direction !== "inbound";
     text = callReport(data);
+  } else if (computerEvents.includes(event.event_type)) {
+    if (data.identity_id !== identity.id || !clean(data.computer_id))
+      return null;
+    channel = "computer";
+    sender = conversation = clean(data.computer_id);
+    message = clean(event.id);
+    text = computerReport(event);
   } else {
     record =
       event.event_type === "text.received" ? data.text_message : data.message;
@@ -361,6 +393,7 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
   if (
     !sponsored &&
     channel !== "slack" &&
+    channel !== "computer" &&
     !callOutbound &&
     allowedSenders.length &&
     !allowedSenders.some(
@@ -432,6 +465,7 @@ export function parseRoute(event, identity, allowedSenders = [], options = {}) {
     Boolean(route.companion) ||
     route.channel === "a2a" ||
     route.channel === "call" ||
+    route.channel === "computer" ||
     (channel === "slack" && allowedSenders.length > 0);
   if (
     route.group &&
@@ -757,7 +791,7 @@ export async function beforeTurn(
   { hasSession = false } = {},
 ) {
   if (route.channel === "a2a") return taskSource(route, identity);
-  if (route.channel === "call") return true;
+  if (route.channel === "call" || route.channel === "computer") return true;
   if (route.channel === "slack") {
     if (!(await slackSource(route, client, identity))) return false;
   } else if (!(await messagingSource(route, identity))) return false;
