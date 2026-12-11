@@ -904,6 +904,8 @@ export function createGatewayRuntime(
             .prepare("SELECT state FROM notices WHERE channel=? AND message=?")
             .get(destination.channel, result.id)?.state ?? "done";
       }
+      // The refusal reply was sent, but the turn itself still failed.
+      if (route.refused && state === "done") state = "failed";
       mark.run(state, job.id);
     });
   }
@@ -939,6 +941,23 @@ export function createGatewayRuntime(
       state === "reply" ? "reply-delivery" : "event-processing",
     );
     recordFailure(job.id, attempts + 1, category, error?.detail);
+    // A refusal for account reasons cannot succeed on retry; tell the sender why.
+    const refusal = ["queued", "running"].includes(state) && error?.refusal;
+    if (typeof refusal === "string") {
+      const route = JSON.parse(job.payload);
+      const destination = (route.replyVia ?? route).channel;
+      if (!["external", "call", "computer"].includes(destination)) {
+        saveAnswer.run(
+          route.channel === "a2a"
+            ? JSON.stringify({ intent: "fail", text: refusal })
+            : refusal,
+          JSON.stringify({ ...route, refused: true }),
+          job.id,
+        );
+        rmSync(pathFor(job.id), { force: true });
+        return;
+      }
+    }
     if (state === "running") {
       const channel = JSON.parse(job.payload).channel;
       if (channel === "a2a") {

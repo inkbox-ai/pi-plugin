@@ -9,6 +9,7 @@ import { checkPiModel, restricted, turnFlags } from "../gateway/preflight.js";
 import { frameInbound, systemContext } from "../gateway/prompts.js";
 import { failureCategory, startupProblem } from "../gateway/diagnostics.js";
 import { boundedReply } from "../gateway/reply-limits.js";
+import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
 
 async function executable(t, source) {
   const dir = await mkdtemp(join(tmpdir(), "pi-fixture-"));
@@ -138,6 +139,64 @@ test("incomplete/error model output is not delivered, and no private error detai
     transcript(t, ["toolUse", "error"]),
     (error) => error.category === "pi-auth" && error.started !== false,
   );
+});
+// How Pi's model client reports a refused request from the model gateway.
+const providerError = (status, code, reason, message) =>
+  status +
+  " " +
+  JSON.stringify({
+    error: { code, reason, message: message + ": " + reason, type: "invalid_request_error" },
+  });
+const refusals = [
+  ["included_credits_unavailable", 402, "payment_required", "payment required", "pi-quota"],
+  ["included_credits_exhausted", 402, "payment_required", "payment required", "pi-quota"],
+  ["spending_limit_reached", 402, "payment_required", "payment required", "pi-quota"],
+  ["model_capacity_reserved", 429, "capacity_reserved", "capacity reserved", "pi-quota"],
+  ["customer_model_key_rejected", 401, "model_key_invalid", "model key invalid", "pi-auth"],
+  ["customer_credits_exhausted", 402, "payment_required", "payment required", "pi-quota"],
+];
+function failedTurn(t, errorMessage) {
+  return run(
+    t,
+    rpcFixture(
+      "(prompt, accepted, settled) => [accepted, " +
+        JSON.stringify({
+          type: "message_end",
+          message: { role: "assistant", stopReason: "error", content: [], errorMessage },
+        }) +
+        ", settled]",
+    ),
+  );
+}
+test("a model call refused for account reasons carries the SDK's reply for its reason", async (t) => {
+  for (const [reason, status, code, message, category] of refusals) {
+    await assert.rejects(
+      failedTurn(t, providerError(status, code, reason, message)),
+      (error) =>
+        error.refusal === MODEL_REFUSAL_REPLIES[reason] &&
+        error.category === category &&
+        error.started === false,
+      reason,
+    );
+  }
+  // Pi can also refuse the prompt itself with the provider's text.
+  await assert.rejects(
+    refusal(t, "payment required: spending_limit_reached"),
+    (error) => error.refusal === MODEL_REFUSAL_REPLIES.spending_limit_reached,
+  );
+});
+test("rate limits, outages and other provider errors carry no reply and no provider text", async (t) => {
+  for (const errorMessage of [
+    '429 {"error":{"type":"rate_limit_error","message":"Rate limited: secret-fixture"}}',
+    '503 Service Unavailable: secret-fixture',
+    '402 {"error":{"code":"payment_required","message":"payment required: secret-fixture"}}',
+  ]) {
+    await assert.rejects(failedTurn(t, errorMessage), (error) =>
+      !("refusal" in error) &&
+      ["pi-unavailable", "pi-quota"].includes(error.category) &&
+      !String(error.message).includes("secret-fixture"),
+    );
+  }
 });
 test("a resumed session runs in the configured project directory", async (t) => {
   const fixture = await executable(

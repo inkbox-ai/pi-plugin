@@ -48,7 +48,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@inkbox/sdk": "0.7.42",
+    "@inkbox/sdk": "0.7.54",
     "zod": "^4.1.8"
   },
   "peerDependencies": {
@@ -60,5 +60,10 @@
     "tsx": "^4.20.0",
     "typescript": "~5.9.3"
   },
-  "packageManager": "pnpm@10.28.0"
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": {
+    "overrides": {
+      "@inkbox/sdk": "github:inkbox-ai/inkbox#206d3e19a58bdf1a7a5e2dc74584e6f911322779&path:/sdk/typescript"
+    }
+  }
 }

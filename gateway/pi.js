@@ -13,7 +13,7 @@ import { StringDecoder } from "node:string_decoder";
 import { remoteToolsExclude } from "../cli/config.js";
 import { A2A_RESPONSE_INSTRUCTIONS } from "../extension/a2a-outcome.js";
 
-import { hostProblem, modelProblem } from "./diagnostics.js";
+import { hostProblem, modelFailure } from "./diagnostics.js";
 import { createTurnRpc } from "./pi-rpc.js";
 import { restricted, turnFlags, piEnvironment } from "./preflight.js";
 import { frameInbound, systemContext } from "./prompts.js";
@@ -266,9 +266,7 @@ export function runPiTurn(
           buffer = "";
         }
       } catch (error) {
-        failure ??= hostProblem(
-          modelProblem(error?.piError ?? "", "pi-protocol"),
-        );
+        failure ??= modelFailure(error?.piError ?? "", "pi-protocol");
         buffer = "";
         stop();
       }
@@ -295,7 +293,7 @@ export function runPiTurn(
               : "";
           // A model request that failed before any tool ran changed nothing.
           throw Object.assign(
-            hostProblem(modelProblem(detail)),
+            modelFailure(detail),
             usedTool ? {} : { started: false },
           );
         }
