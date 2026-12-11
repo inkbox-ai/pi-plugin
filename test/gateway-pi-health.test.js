@@ -265,6 +265,7 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
       tools: { disable: ["inkbox_place_call"] },
       outbound: { approval: "ask" },
       slackEnabled: false,
+      remoteToolsExclude: [],
       autoApproveInkboxTools: false,
       yolo: false,
       signingKeyConfigured: false,
@@ -283,21 +284,46 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
 });
 test("YOLO runs every tool unasked, also with nobody to ask", async (t) => {
   const config = { identity: "fixture", yolo: true, autoAllowedTools: [] };
-  const task = {
-    channel: "a2a",
-    sender: "peer",
-    conversation: "task",
-    text: "Do it",
-  };
   const nobody = Object.assign(async () => "reject", { unattended: true });
-  const seen = await launch(t, config, task, nobody);
-  assert.deepEqual(seen.turn.autoAllowedTools, ["*"]);
-  assert.equal(seen.turn.attended, true);
-  assert.deepEqual(
-    [seen.turn.profile.autoApproveInkboxTools, seen.turn.profile.yolo],
-    [true, true],
+  for (const route of [
+    { channel: "a2a", sender: "peer", conversation: "task", text: "Do it" },
+    { channel: "call", sender: "+12025550102", conversation: "call", text: "Report" },
+    { channel: "external", sender: "source", text: '{"body":"data"}' },
+  ]) {
+    const seen = await launch(t, config, route, nobody);
+    assert.deepEqual(seen.turn.autoAllowedTools, ["*"], route.channel);
+    assert.equal(seen.turn.attended, true);
+    assert.deepEqual(
+      [seen.turn.profile.autoApproveInkboxTools, seen.turn.profile.yolo],
+      [true, true],
+    );
+    assert.ok(!seen.args.includes("--no-tools"), route.channel);
+    assert.ok(seen.args.includes("--tools"), route.channel);
+    assert.doesNotMatch(seen.turn.context, /No one in this turn can approve/);
+  }
+});
+test("INKBOX_REMOTE_TOOLS_EXCLUDE reaches the turn's tool profile", async (t) => {
+  const saved = process.env.INKBOX_REMOTE_TOOLS_EXCLUDE;
+  process.env.INKBOX_REMOTE_TOOLS_EXCLUDE = " inkbox_call_place, ,inkbox_note_delete";
+  t.after(() => {
+    if (saved === undefined) delete process.env.INKBOX_REMOTE_TOOLS_EXCLUDE;
+    else process.env.INKBOX_REMOTE_TOOLS_EXCLUDE = saved;
+  });
+  const route = { channel: "sms", sender: "+12025550102", conversation: "c", text: "hi" };
+  const seen = await launch(t, { identity: "fixture" }, route, attended);
+  assert.deepEqual(seen.turn.profile.remoteToolsExclude, [
+    "inkbox_call_place",
+    "inkbox_note_delete",
+  ]);
+  // Pi itself never sees the variable.
+  assert.deepEqual(seen.inkboxEnv, ["INKBOX_PI_TURN"]);
+  const configured = await launch(
+    t,
+    { identity: "fixture", remoteToolsExclude: ["inkbox_text_send"] },
+    route,
+    attended,
   );
-  assert.doesNotMatch(seen.turn.context, /No one in this turn can approve/);
+  assert.deepEqual(configured.turn.profile.remoteToolsExclude, ["inkbox_text_send"]);
 });
 test("with nobody to ask, no Pi tool runs unasked", async (t) => {
   const config = { identity: "fixture", autoAllowedTools: ["read", "bash"] };

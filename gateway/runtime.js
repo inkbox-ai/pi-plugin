@@ -139,16 +139,22 @@ export function createGatewayRuntime(
       CREATE TABLE IF NOT EXISTS dispatches(event TEXT PRIMARY KEY, job TEXT, quarantined INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL)`);
     db.exec("BEGIN IMMEDIATE");
     // A turn the last process left running is never run again. An agent that
-    // sent a task is told so; other turns are left for the operator.
+    // sent a task, or an external source, is told so; other turns are left
+    // for the operator.
     for (const row of db
       .prepare(
         "SELECT id,payload FROM jobs WHERE state='running' AND payload IS NOT NULL",
       )
       .all()) {
-      if (JSON.parse(row.payload).channel === "a2a")
+      const channel = JSON.parse(row.payload).channel;
+      if (channel === "a2a")
         db.prepare(
           "UPDATE jobs SET state='reply', answer=?, attempts=0, due=0 WHERE id=?",
         ).run(FAILED_TASK, row.id);
+      else if (channel === "external")
+        db.prepare(
+          "UPDATE jobs SET state='report', attempts=0, due=0 WHERE id=?",
+        ).run(row.id);
     }
     db.exec(
       "UPDATE jobs SET state='uncertain' WHERE state IN ('sending','running')",
@@ -803,7 +809,7 @@ export function createGatewayRuntime(
         // A turn can act through its tools before Pi exits. Never replay it
         // from the pre-turn transcript after an interrupted process.
         if (
-          route.channel !== "external" &&
+          (route.channel !== "external" || config.yolo) &&
           !db
             .prepare(
               "UPDATE jobs SET state='running' WHERE id=? AND state='queued'",
@@ -934,10 +940,18 @@ export function createGatewayRuntime(
     );
     recordFailure(job.id, attempts + 1, category, error?.detail);
     if (state === "running") {
-      if (JSON.parse(job.payload).channel === "a2a") {
+      const channel = JSON.parse(job.payload).channel;
+      if (channel === "a2a") {
         // Report the unsuccessful turn to the caller; task ownership and
         // current state are checked again before this transition is sent.
         saveAnswer.run(FAILED_TASK, job.payload, job.id);
+        return;
+      }
+      if (channel === "external") {
+        db.prepare(
+          "UPDATE jobs SET state='report',attempts=0,due=0 WHERE id=?",
+        ).run(job.id);
+        rmSync(pathFor(job.id), { force: true });
         return;
       }
       db.prepare("UPDATE jobs SET state='failed' WHERE id=?").run(job.id);

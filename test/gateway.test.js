@@ -453,6 +453,66 @@ test(
 );
 
 test(
+  "under yolo, a failed external turn that may have acted is reported, not run again",
+  { timeout: 5000 },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+    const reports = [];
+    let turns = 0;
+    const runtime = createGatewayRuntime(
+      { home, yolo: true },
+      {
+        identity,
+        client: {
+          inbound: {
+            async reportInboundEventResult(...args) {
+              reports.push(args);
+            },
+          },
+        },
+        async turn() {
+          turns += 1;
+          throw Object.assign(new Error("turn failed"), { category: "pi-turn" });
+        },
+        async reply() {
+          assert.fail("No reply destination exists for an external request.");
+        },
+        logger: { error() {} },
+      },
+    );
+    const event = {
+      id: "evt-yolo-external",
+      event_type: "inbound.received",
+      data: {
+        source: { id: "src-test", name: "sensor", instructions: "Act on it." },
+        handler: { type: "agent" },
+        event_id: "ev-test",
+        delivery_id: "delivery-yolo",
+        signature_verified: true,
+        request: {
+          method: "POST",
+          content_type: "text/plain",
+          body_encoding: "utf8",
+          body: "data",
+        },
+      },
+    };
+    try {
+      runtime.acceptVerified(event);
+      while (!["failed", "uncertain", "done"].includes(runtime.eventState(event.id)))
+        await new Promise((r) => setTimeout(r, 5));
+      assert.equal(runtime.eventState(event.id), "failed");
+      assert.equal(turns, 1);
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0][3].status, "failed");
+    } finally {
+      await runtime.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "SMS controls are ignored after hydration identifies a group MMS",
   { timeout: 5000 },
   async () => {

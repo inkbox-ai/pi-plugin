@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.44]
+
+- `inkbox_remote_tools` and `inkbox_remote_call` reach every operation in the identity's Inkbox tool catalog, not only those with a local counterpart. An operation with a local counterpart follows that tool's enable setting; any other operation is enabled unless named in `tools.disable`.
+- Remote operations the catalog marks read-only run without a question. Remote email, SMS, iMessage and WhatsApp sends are checked against `outbound.allowedRecipients` and approved per recipient; any other remote write is refused while an allowlist is set.
+- Add `INKBOX_REMOTE_TOOLS_EXCLUDE` (`remoteToolsExclude` for an embedded runtime): a comma-separated list of remote operations to remove from the catalog and refuse.
+- `yolo` now also covers external events: an `inbound.received` agent turn runs with every tool instead of none. Such a turn is never run again after it started; a failure is reported against the delivery.
+
 ## [0.7.43]
 
 - Route `computer.*` events about the agent's own computers to one session per computer, keyed by its computer ID. Repeat events share history and never mix into a contact's conversation. These turns run unattended and send no reply.

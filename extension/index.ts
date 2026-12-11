@@ -72,6 +72,10 @@ export function registerInkbox(
     vault: createVaultRuntime(runtime),
     config: {
       ...config,
+      remoteToolsExclude: stringList(
+        config.remoteToolsExclude,
+        "remoteToolsExclude",
+      ),
       outbound: {
         approval: policy(config.outbound?.approval),
         allowedRecipients: stringList(

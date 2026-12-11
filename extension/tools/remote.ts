@@ -6,8 +6,8 @@ import { approveOutbound } from "../permissions.ts";
 import { isToolEnabled } from "../selection.js";
 import type { RegisteredTool, ToolContext, ToolDeps } from "./types.ts";
 
-// Only relay operations with a known local policy. In particular, the generic
-// executor must not turn a disabled tool or a recipient restriction into a suggestion.
+// A remote operation with a local tool follows that tool's enable setting, so
+// turning a local tool off also closes its remote route.
 const equivalents = new Map(
   Object.entries({
     inkbox_contacts_list: "inkbox_list_contacts",
@@ -22,19 +22,46 @@ const equivalents = new Map(
     inkbox_note_delete: "inkbox_delete_note",
     inkbox_email_get: "inkbox_get_email",
     inkbox_emails_list: "inkbox_list_emails",
+    inkbox_email_send: "inkbox_send_email",
+    inkbox_email_reply: "inkbox_send_email",
+    inkbox_email_forward: "inkbox_forward_email",
+    inkbox_text_send: "inkbox_send_sms",
+    inkbox_imessage_send: "inkbox_send_imessage",
+    inkbox_imessage_react: "inkbox_send_imessage_reaction",
+    inkbox_imessage_unreact: "inkbox_send_imessage_reaction",
+    inkbox_whatsapp_send: "inkbox_send_whatsapp",
+    inkbox_whatsapp_react: "inkbox_send_whatsapp",
+    inkbox_whatsapp_unreact: "inkbox_send_whatsapp",
+    inkbox_slack_send: "inkbox_slack_send_message",
+    inkbox_slack_messages_search: "inkbox_slack_search",
+    inkbox_slack_connections_list: "inkbox_slack_list_connections",
+    inkbox_slack_channels_list: "inkbox_slack_list_conversations",
+    inkbox_call_place: "inkbox_place_call",
+    inkbox_calls_list: "inkbox_list_calls",
+    inkbox_call_get: "inkbox_list_calls",
+    inkbox_a2a_task_send: "inkbox_a2a_call",
+    inkbox_a2a_task_reply: "inkbox_a2a_reply",
+    inkbox_a2a_task_get: "inkbox_a2a_check",
+    inkbox_a2a_tasks_list: "inkbox_list_a2a_tasks",
   }),
 );
 
-// Read-only is a property of the known operation AND the current catalog. A
-// write cannot opt out of approval by advertising a readOnlyHint.
-const readOnlyOperations = new Set([
-  "inkbox_contacts_list",
-  "inkbox_contact_get",
-  "inkbox_notes_list",
-  "inkbox_note_get",
-  "inkbox_email_get",
-  "inkbox_emails_list",
-]);
+const addresses = (value: unknown) =>
+  value && typeof value === "object"
+    ? Object.values(value).flatMap((list) => (Array.isArray(list) ? list : []))
+    : [];
+
+// Who a send reaches, for the outbound allowlist. Any other write has no
+// recipients to check, so a configured allowlist refuses it.
+function recipients(name: string, args: Record<string, unknown>): unknown[] {
+  if (name === "inkbox_email_send" || name === "inkbox_email_forward")
+    return addresses(args.recipients);
+  if (name === "inkbox_email_reply") return addresses(args.approved_recipients);
+  if (name === "inkbox_text_send") return Array.isArray(args.to) ? args.to : [];
+  if (name === "inkbox_imessage_send" || name === "inkbox_whatsapp_send")
+    return [args.recipient].flat().filter((value) => value != null);
+  return [];
+}
 
 export function remoteTools(
   deps: ToolDeps,
@@ -43,14 +70,16 @@ export function remoteTools(
 ): RegisteredTool[] {
   const enable = new Set(selection.enable);
   const disable = new Set(selection.disable);
+  const excluded = new Set(deps.config.remoteToolsExclude ?? []);
   const active = new Set(
     localTools
       .filter((tool) => isToolEnabled(tool, enable, disable))
       .map((tool) => tool.name),
   );
   function allowed(name: string) {
+    if (excluded.has(name) || disable.has(name)) return false;
     const local = equivalents.get(name);
-    return local !== undefined && active.has(local) && !disable.has(name);
+    return local === undefined || active.has(local);
   }
   async function catalog(ctx: ToolContext) {
     ctx.abort?.throwIfAborted();
@@ -110,16 +139,14 @@ export function remoteTools(
           const descriptor = tools.find((tool) => tool.name === name);
           if (!descriptor)
             throw new Error("Remote operation no longer available.");
-          if (readOnlyOperations.has(name)) {
-            if (descriptor.annotations?.readOnlyHint !== true) {
-              throw new Error(
-                "The catalog does not confirm this operation is read-only.",
-              );
-            }
-          } else {
+          if (descriptor.annotations?.readOnlyHint !== true) {
+            const reached = recipients(name, args);
+            if (reached.some((value) => typeof value !== "string"))
+              throw new Error("Recipients must be strings.");
             await approveOutbound(ctx, deps.config, {
-              tool: "inkbox_remote_call",
-              recipients: [],
+              // A send is approved per operation and recipient, like a channel tool.
+              tool: reached.length ? name : "inkbox_remote_call",
+              recipients: reached as string[],
               patterns: [name],
               summary:
                 "Run remote operation " +
