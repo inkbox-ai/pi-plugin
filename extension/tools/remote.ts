@@ -43,8 +43,37 @@ const equivalents = new Map(
     inkbox_a2a_task_reply: "inkbox_a2a_reply",
     inkbox_a2a_task_get: "inkbox_a2a_check",
     inkbox_a2a_tasks_list: "inkbox_list_a2a_tasks",
+    inkbox_email_flags_update: "inkbox_mark_emails_read",
+    inkbox_conversation_mark_read: "inkbox_mark_text_conversation_read",
   }),
 );
+
+// Any other operation follows the local group its name belongs to, or the
+// remote group when it belongs to none.
+const groups: [prefix: string, group: string][] = [
+  ["inkbox_a2a_", "a2a"],
+  ["inkbox_call_", "calls"],
+  ["inkbox_calls_", "calls"],
+  ["inkbox_contact_rule", "contact-rules"],
+  ["inkbox_contact", "contacts"],
+  ["inkbox_email", "email"],
+  ["inkbox_thread_", "email"],
+  ["inkbox_imessage_", "imessage"],
+  ["inkbox_note_access", "access"],
+  ["inkbox_note", "notes"],
+  ["inkbox_text", "sms"],
+  ["inkbox_sms_", "sms"],
+  ["inkbox_slack_", "slack"],
+  ["inkbox_whatsapp_", "whatsapp"],
+  ["inkbox_vault_", "vault"],
+  ["inkbox_credential", "vault"],
+  ["inkbox_totp", "vault"],
+];
+const offByDefault = new Set(["access", "vault"]);
+
+function remoteGroup(name: string): string {
+  return groups.find(([prefix]) => name.startsWith(prefix))?.[1] ?? "remote";
+}
 
 const addresses = (value: unknown) =>
   value && typeof value === "object"
@@ -79,7 +108,18 @@ export function remoteTools(
   function allowed(name: string) {
     if (excluded.has(name) || disable.has(name)) return false;
     const local = equivalents.get(name);
-    return local === undefined || active.has(local);
+    if (local !== undefined) return active.has(local);
+    const group = remoteGroup(name);
+    if (group === "slack" && !deps.config.slackEnabled) return false;
+    return isToolEnabled(
+      {
+        name,
+        group,
+        defaultEnabled: !offByDefault.has(group),
+      } as RegisteredTool,
+      enable,
+      disable,
+    );
   }
   async function catalog(ctx: ToolContext) {
     ctx.abort?.throwIfAborted();

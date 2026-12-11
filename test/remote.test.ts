@@ -24,12 +24,14 @@ function fixture(
     outbound = { approval: "ask", allowedRecipients: [] as string[] },
     remoteToolsExclude = [] as string[],
     answer = true,
+    catalog = catalogNames,
+    slackEnabled = true,
   } = {},
 ) {
   return (async () => {
     const { RemoteMcp } = await import("@inkbox/sdk/remote-mcp");
     t.mock.method(RemoteMcp.prototype, "refresh", async () =>
-      catalogNames.map((name) => ({
+      catalog.map((name) => ({
         name,
         inputSchema: { type: "object" },
         annotations: { readOnlyHint: readOnly.has(name) },
@@ -39,7 +41,7 @@ function fixture(
       content: [{ type: "text", text: "ok" }],
     }));
     const deps = {
-      config: { home: ".", outbound, remoteToolsExclude },
+      config: { home: ".", outbound, remoteToolsExclude, slackEnabled },
       runtime: {
         getClient: async () => ({
           _baseUrl: "https://example.com",
@@ -55,7 +57,20 @@ function fixture(
       "inkbox_send_sms",
       "inkbox_send_email",
       "inkbox_delete_note",
-    ].map((name) => ({ name, group: "fixture", defaultEnabled: true })) as any;
+    ]
+      .map((name) => ({ name, group: "fixture", defaultEnabled: true }))
+      .concat(
+        {
+          name: "inkbox_mark_emails_read",
+          group: "email",
+          defaultEnabled: false,
+        },
+        {
+          name: "inkbox_mark_text_conversation_read",
+          group: "sms",
+          defaultEnabled: false,
+        },
+      ) as any;
     const registered = remoteTools(deps, local, selection);
     const find = (name: string) =>
       registered.find((tool) => tool.name === name)!.definition;
@@ -117,6 +132,64 @@ test("a remote operation whose local tool is absent stays closed", async (t) => 
   await assert.rejects(remote.call("inkbox_call_place"), /not enabled/);
 });
 
+const grouped = [
+  "inkbox_slack_message_delete",
+  "inkbox_email_attachment_get",
+  "inkbox_contact_rules_list",
+  "inkbox_schedule_add",
+  "inkbox_email_flags_update",
+  "inkbox_conversation_mark_read",
+];
+
+test("a remote-only operation follows its local group", async (t) => {
+  const remote = await fixture(t, {
+    selection: { enable: [], disable: ["slack"] },
+    catalog: grouped,
+  });
+  assert.deepEqual(await remote.listed(), [
+    "inkbox_email_attachment_get",
+    "inkbox_contact_rules_list",
+    "inkbox_schedule_add",
+  ]);
+  await assert.rejects(
+    remote.call("inkbox_slack_message_delete"),
+    /not enabled/,
+  );
+  assert.equal(remote.execute.mock.callCount(), 0);
+  const off = await fixture(t, { slackEnabled: false, catalog: grouped });
+  assert.ok(!(await off.listed()).includes("inkbox_slack_message_delete"));
+});
+
+test("with all disabled, remote-only operations open only in enabled groups", async (t) => {
+  const remote = await fixture(t, {
+    selection: { enable: ["remote", "email"], disable: ["all"] },
+    catalog: grouped,
+  });
+  assert.deepEqual(await remote.listed(), [
+    "inkbox_email_attachment_get",
+    "inkbox_schedule_add",
+    "inkbox_email_flags_update",
+  ]);
+});
+
+test("marking messages read stays off remotely until its local tool is enabled", async (t) => {
+  const marks = ["inkbox_email_flags_update", "inkbox_conversation_mark_read"];
+  const closed = await fixture(t, { catalog: grouped });
+  assert.ok(
+    !(await closed.listed()).some((name: string) => marks.includes(name)),
+  );
+  await assert.rejects(closed.call("inkbox_email_flags_update"), /not enabled/);
+  const opened = await fixture(t, {
+    selection: {
+      enable: ["inkbox_mark_emails_read", "inkbox_mark_text_conversation_read"],
+      disable: [],
+    },
+    catalog: grouped,
+  });
+  const listed = await opened.listed();
+  assert.ok(marks.every((name) => listed.includes(name)));
+});
+
 test("INKBOX_REMOTE_TOOLS_EXCLUDE removes operations from the catalog and refuses them", async (t) => {
   const remote = await fixture(t, {
     remoteToolsExclude: ["inkbox_schedule_add", "inkbox_schedule_list"],
@@ -152,7 +225,10 @@ test("a declined write is not run, and the question names the operation", async 
 
 test("remote sends stay inside the outbound recipient allowlist", async (t) => {
   const remote = await fixture(t, {
-    outbound: { approval: "ask", allowedRecipients: ["+12025550101", "Reader@example.com"] },
+    outbound: {
+      approval: "ask",
+      allowedRecipients: ["+12025550101", "Reader@example.com"],
+    },
   });
   await assert.rejects(
     remote.call("inkbox_text_send", { to: ["+12025550199"], text: "hi" }),
