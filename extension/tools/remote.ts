@@ -88,9 +88,19 @@ function recipients(name: string, args: Record<string, unknown>): unknown[] {
   if (name === "inkbox_email_reply") return addresses(args.approved_recipients);
   if (name === "inkbox_text_send") return Array.isArray(args.to) ? args.to : [];
   if (name === "inkbox_imessage_send" || name === "inkbox_whatsapp_send")
-    return [args.recipient].flat().filter((value) => value != null);
+    // A conversation send reaches the conversation's members, not `recipient`.
+    return args.conversation_id != null
+      ? []
+      : [args.recipient].flat().filter((value) => value != null);
   return [];
 }
+
+// Operations that read several channels; each channel follows its own group.
+const channels = ["email", "sms", "imessage", "whatsapp", "slack"];
+const crossChannel = new Set([
+  "inkbox_conversations_list",
+  "inkbox_conversation_get",
+]);
 
 export function remoteTools(
   deps: ToolDeps,
@@ -105,8 +115,18 @@ export function remoteTools(
       .filter((tool) => isToolEnabled(tool, enable, disable))
       .map((tool) => tool.name),
   );
+  function channelOpen(channel: unknown) {
+    if (typeof channel !== "string" || !channels.includes(channel)) return false;
+    if (channel === "slack" && !deps.config.slackEnabled) return false;
+    return isToolEnabled(
+      { name: channel, group: channel, defaultEnabled: true } as RegisteredTool,
+      enable,
+      disable,
+    );
+  }
   function allowed(name: string) {
     if (excluded.has(name) || disable.has(name)) return false;
+    if (crossChannel.has(name) && !channels.some(channelOpen)) return false;
     const local = equivalents.get(name);
     if (local !== undefined) return active.has(local);
     const group = remoteGroup(name);
@@ -173,6 +193,17 @@ export function remoteTools(
         },
         async execute({ name, arguments: args }, ctx) {
           if (!allowed(name)) throw new Error("This operation is not enabled.");
+          if (
+            crossChannel.has(name) &&
+            (args.channel === undefined
+              ? !channels.every(channelOpen)
+              : !channelOpen(args.channel))
+          )
+            throw new Error(
+              args.channel === undefined
+                ? "Some channels are not enabled. Name an enabled channel."
+                : "This channel is not enabled.",
+            );
           if (!ctx.callId || !ctx.sessionID)
             throw new Error("Missing native tool-call identity.");
           const { tools, remote } = await catalog(ctx);

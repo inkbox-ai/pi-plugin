@@ -4,13 +4,15 @@ import { remoteTools } from "../extension/tools/remote.ts";
 
 const readOnly = new Set([
   "inkbox_contacts_list",
-  "inkbox_schedule_list",
+  "inkbox_schedules_list",
   "inkbox_connected_tools",
+  "inkbox_conversations_list",
+  "inkbox_conversation_get",
 ]);
 const catalogNames = [
   ...readOnly,
   "inkbox_contact_create",
-  "inkbox_schedule_add",
+  "inkbox_schedule_create",
   "inkbox_connected_call",
   "inkbox_text_send",
   "inkbox_email_send",
@@ -57,6 +59,8 @@ function fixture(
       "inkbox_send_sms",
       "inkbox_send_email",
       "inkbox_delete_note",
+      "inkbox_send_imessage",
+      "inkbox_send_whatsapp",
     ]
       .map((name) => ({ name, group: "fixture", defaultEnabled: true }))
       .concat(
@@ -99,13 +103,13 @@ function fixture(
 test("every catalog operation is reachable, including ones with no local tool", async (t) => {
   const remote = await fixture(t);
   assert.deepEqual(await remote.listed(), catalogNames);
-  await remote.call("inkbox_schedule_add", { prompt: "Check in" });
+  await remote.call("inkbox_schedule_create", { prompt: "Check in" });
   await remote.call("inkbox_connected_call", { tool: "search" });
   assert.equal(remote.execute.mock.callCount(), 2);
   assert.deepEqual(
     remote.asked.map(([title, , patterns]) => [title, patterns]),
     [
-      ["inkbox_remote_call", ["inkbox_schedule_add"]],
+      ["inkbox_remote_call", ["inkbox_schedule_create"]],
       ["inkbox_remote_call", ["inkbox_connected_call"]],
     ],
   );
@@ -115,11 +119,11 @@ test("a disabled local tool closes its remote operation, and disable names remot
   const remote = await fixture(t, {
     selection: {
       enable: [],
-      disable: ["inkbox_list_contacts", "inkbox_schedule_add"],
+      disable: ["inkbox_list_contacts", "inkbox_schedule_create"],
     },
   });
   const listed = await remote.listed();
-  for (const name of ["inkbox_contacts_list", "inkbox_schedule_add"]) {
+  for (const name of ["inkbox_contacts_list", "inkbox_schedule_create"]) {
     assert.ok(!listed.includes(name), name);
     await assert.rejects(remote.call(name), /not enabled/);
   }
@@ -136,7 +140,7 @@ const grouped = [
   "inkbox_slack_message_delete",
   "inkbox_email_attachment_get",
   "inkbox_contact_rules_list",
-  "inkbox_schedule_add",
+  "inkbox_schedule_create",
   "inkbox_email_flags_update",
   "inkbox_conversation_mark_read",
 ];
@@ -149,7 +153,7 @@ test("a remote-only operation follows its local group", async (t) => {
   assert.deepEqual(await remote.listed(), [
     "inkbox_email_attachment_get",
     "inkbox_contact_rules_list",
-    "inkbox_schedule_add",
+    "inkbox_schedule_create",
   ]);
   await assert.rejects(
     remote.call("inkbox_slack_message_delete"),
@@ -167,7 +171,7 @@ test("with all disabled, remote-only operations open only in enabled groups", as
   });
   assert.deepEqual(await remote.listed(), [
     "inkbox_email_attachment_get",
-    "inkbox_schedule_add",
+    "inkbox_schedule_create",
     "inkbox_email_flags_update",
   ]);
 });
@@ -192,19 +196,19 @@ test("marking messages read stays off remotely until its local tool is enabled",
 
 test("INKBOX_REMOTE_TOOLS_EXCLUDE removes operations from the catalog and refuses them", async (t) => {
   const remote = await fixture(t, {
-    remoteToolsExclude: ["inkbox_schedule_add", "inkbox_schedule_list"],
+    remoteToolsExclude: ["inkbox_schedule_create", "inkbox_schedules_list"],
   });
   const listed = await remote.listed();
-  assert.ok(!listed.includes("inkbox_schedule_add"));
-  assert.ok(!listed.includes("inkbox_schedule_list"));
-  await assert.rejects(remote.call("inkbox_schedule_list"), /not enabled/);
-  await assert.rejects(remote.call("inkbox_schedule_add"), /not enabled/);
+  assert.ok(!listed.includes("inkbox_schedule_create"));
+  assert.ok(!listed.includes("inkbox_schedules_list"));
+  await assert.rejects(remote.call("inkbox_schedules_list"), /not enabled/);
+  await assert.rejects(remote.call("inkbox_schedule_create"), /not enabled/);
   assert.equal(remote.execute.mock.callCount(), 0);
 });
 
 test("a read-only catalog operation runs without asking under ask", async (t) => {
   const remote = await fixture(t);
-  await remote.call("inkbox_schedule_list");
+  await remote.call("inkbox_schedules_list");
   await remote.call("inkbox_contacts_list");
   assert.equal(remote.execute.mock.callCount(), 2);
   assert.deepEqual(remote.asked, []);
@@ -242,10 +246,10 @@ test("remote sends stay inside the outbound recipient allowlist", async (t) => {
     /allowlist/,
   );
   // A write with no recipients to check cannot pass a configured allowlist.
-  await assert.rejects(remote.call("inkbox_schedule_add"), /allowlist/);
+  await assert.rejects(remote.call("inkbox_schedule_create"), /allowlist/);
   assert.equal(remote.execute.mock.callCount(), 0);
   // Reads are not sends.
-  await remote.call("inkbox_schedule_list");
+  await remote.call("inkbox_schedules_list");
   await remote.call("inkbox_email_send", {
     subject: "Hi",
     recipients: { to: ["reader@example.com"] },
@@ -258,5 +262,94 @@ test("remote sends stay inside the outbound recipient allowlist", async (t) => {
       ["inkbox_email_send", ["reader@example.com"]],
       ["inkbox_text_send", ["+12025550101"]],
     ],
+  );
+});
+
+test("a conversation send cannot pass the allowlist, since its recipient is not checked", async (t) => {
+  const remote = await fixture(t, {
+    outbound: { approval: "ask", allowedRecipients: ["+12025550101"] },
+    catalog: ["inkbox_imessage_send", "inkbox_whatsapp_send"],
+  });
+  const conversation = "00000000-0000-4000-8000-000000000001";
+  for (const name of ["inkbox_imessage_send", "inkbox_whatsapp_send"])
+    await assert.rejects(
+      remote.call(name, {
+        conversation_id: conversation,
+        recipient: "+12025550101",
+        text: "hi",
+      }),
+      /allowlist/,
+      name,
+    );
+  await assert.rejects(
+    remote.call("inkbox_imessage_send", {
+      recipient: ["+12025550101", "+12025550199"],
+      text: "hi",
+    }),
+    /allowlist/,
+  );
+  assert.equal(remote.execute.mock.callCount(), 0);
+  await remote.call("inkbox_imessage_send", {
+    recipient: "+12025550101",
+    text: "hi",
+  });
+  assert.equal(remote.execute.mock.callCount(), 1);
+  assert.deepEqual(remote.asked[0][2], ["+12025550101"]);
+});
+
+const conversations = ["inkbox_conversations_list", "inkbox_conversation_get"];
+
+test("conversation reads cover only enabled channels", async (t) => {
+  const remote = await fixture(t, {
+    selection: { enable: [], disable: ["sms"] },
+    catalog: conversations,
+  });
+  assert.deepEqual(await remote.listed(), conversations);
+  await assert.rejects(
+    remote.call("inkbox_conversation_get", { channel: "sms", conversation_id: "c" }),
+    /channel is not enabled/,
+  );
+  await assert.rejects(
+    remote.call("inkbox_conversations_list", { channel: "sms" }),
+    /channel is not enabled/,
+  );
+  // A merged read would include the disabled channel.
+  await assert.rejects(
+    remote.call("inkbox_conversations_list", {}),
+    /Name an enabled channel/,
+  );
+  assert.equal(remote.execute.mock.callCount(), 0);
+  await remote.call("inkbox_conversations_list", { channel: "email" });
+  await remote.call("inkbox_conversation_get", { channel: "imessage", conversation_id: "c" });
+  assert.equal(remote.execute.mock.callCount(), 2);
+  assert.deepEqual(remote.asked, []);
+});
+
+test("Slack conversations stay closed until Slack is enabled", async (t) => {
+  const off = await fixture(t, { slackEnabled: false, catalog: conversations });
+  await assert.rejects(
+    off.call("inkbox_conversation_get", { channel: "slack", conversation_id: "C1" }),
+    /channel is not enabled/,
+  );
+  await assert.rejects(off.call("inkbox_conversations_list", {}), /Name an enabled channel/);
+  await off.call("inkbox_conversations_list", { channel: "whatsapp" });
+  assert.equal(off.execute.mock.callCount(), 1);
+  const on = await fixture(t, { catalog: conversations });
+  await on.call("inkbox_conversations_list", {});
+  assert.equal(on.execute.mock.callCount(), 1);
+});
+
+test("conversation reads are hidden when every channel is disabled", async (t) => {
+  const remote = await fixture(t, {
+    selection: {
+      enable: [],
+      disable: ["email", "sms", "imessage", "whatsapp", "slack"],
+    },
+    catalog: conversations,
+  });
+  assert.deepEqual(await remote.listed(), []);
+  await assert.rejects(
+    remote.call("inkbox_conversation_get", { channel: "email", conversation_id: "c" }),
+    /not enabled/,
   );
 });
