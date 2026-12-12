@@ -453,6 +453,181 @@ test(
 );
 
 test(
+  "under yolo, a failed external turn that may have acted is reported, not run again",
+  { timeout: 5000 },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+    const reports = [];
+    let turns = 0;
+    const runtime = createGatewayRuntime(
+      { home, yolo: true },
+      {
+        identity,
+        client: {
+          inbound: {
+            async reportInboundEventResult(...args) {
+              reports.push(args);
+            },
+          },
+        },
+        async turn() {
+          turns += 1;
+          throw Object.assign(new Error("turn failed"), { category: "pi-turn" });
+        },
+        async reply() {
+          assert.fail("No reply destination exists for an external request.");
+        },
+        logger: { error() {} },
+      },
+    );
+    const event = {
+      id: "evt-yolo-external",
+      event_type: "inbound.received",
+      data: {
+        source: { id: "src-test", name: "sensor", instructions: "Act on it." },
+        handler: { type: "agent" },
+        event_id: "ev-test",
+        delivery_id: "delivery-yolo",
+        signature_verified: true,
+        request: {
+          method: "POST",
+          content_type: "text/plain",
+          body_encoding: "utf8",
+          body: "data",
+        },
+      },
+    };
+    try {
+      runtime.acceptVerified(event);
+      while (!["failed", "uncertain", "done"].includes(runtime.eventState(event.id)))
+        await new Promise((r) => setTimeout(r, 5));
+      assert.equal(runtime.eventState(event.id), "failed");
+      assert.equal(turns, 1);
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0][3].status, "failed");
+    } finally {
+      await runtime.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "a model call refused for account reasons is answered once with the SDK's reply; other model failures send nothing",
+  { timeout: 5000 },
+  async () => {
+    const { MODEL_REFUSAL_REPLIES } = await import("@inkbox/sdk");
+    const { modelFailure } = await import("../gateway/diagnostics.js");
+    const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+    const sent = [];
+    let detail;
+    const runtime = createGatewayRuntime(
+      { home },
+      {
+        identity,
+        client: {},
+        async turn() {
+          throw Object.assign(modelFailure(detail), { started: false });
+        },
+        async reply(route, answer) {
+          sent.push([route.channel, answer]);
+        },
+        logger: { error() {} },
+      },
+    );
+    try {
+      detail =
+        '402 {"error":{"code":"payment_required","reason":"included_credits_exhausted","message":"payment required: included_credits_exhausted"}}';
+      runtime.acceptVerified(sms("refused", "Hi", "thread-a"));
+      while (!["failed", "done"].includes(runtime.eventState("evt-refused")))
+        await new Promise((r) => setTimeout(r, 5));
+      assert.deepEqual(sent, [["sms", MODEL_REFUSAL_REPLIES.included_credits_exhausted]]);
+      // The reply went out, but the turn is still a failed model call.
+      assert.equal(runtime.eventState("evt-refused"), "failed");
+      const { inspectJournal } = await import("../gateway/journal.js");
+      assert.equal(
+        inspectJournal({ home }, identity, "evt-refused").category,
+        "pi-quota",
+      );
+      detail = '429 {"error":{"type":"rate_limit_error","message":"Rate limited"}}';
+      runtime.acceptVerified(sms("limited", "Hi", "thread-b"));
+      while (!inspectJournal({ home }, identity, "evt-limited").category)
+        await new Promise((r) => setTimeout(r, 5));
+      // Retried later as before; nothing is sent for it.
+      assert.equal(runtime.eventState("evt-limited"), "queued");
+      assert.equal(sent.length, 1);
+    } finally {
+      await runtime.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "an agent task refused for account reasons fails with the SDK's reply",
+  { timeout: 5000 },
+  async () => {
+    const { MODEL_REFUSAL_REPLIES } = await import("@inkbox/sdk");
+    const { modelFailure } = await import("../gateway/diagnostics.js");
+    const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+    const answered = Promise.withResolvers();
+    const runtime = createGatewayRuntime(
+      { home },
+      {
+        identity: {
+          ...identity,
+          async a2aTask() {
+            return {
+              id: "task",
+              contextId: "context",
+              state: "working",
+              caller: { identityId: "peer", handle: "peer" },
+              target: { identityId: identity.id },
+              messages: [
+                { messageId: "m1", role: "caller", parts: [{ text: "Run it" }] },
+              ],
+            };
+          },
+        },
+        client: {},
+        async turn() {
+          throw Object.assign(
+            modelFailure("model key invalid: customer_model_key_rejected"),
+            { started: false },
+          );
+        },
+        async reply(route, answer) {
+          answered.resolve([route.channel, answer]);
+        },
+        logger: { error() {} },
+      },
+    );
+    try {
+      runtime.acceptVerified({
+        id: "evt-task",
+        event_type: "a2a.task.message",
+        data: {
+          task_id: "task",
+          context_id: "context",
+          message_id: "m1",
+          caller: { identity_id: "peer", handle: "peer" },
+          parts: [{ text: "Run it" }],
+        },
+      });
+      const [channel, answer] = await answered.promise;
+      assert.equal(channel, "a2a");
+      assert.deepEqual(JSON.parse(answer), {
+        intent: "fail",
+        text: MODEL_REFUSAL_REPLIES.customer_model_key_rejected,
+      });
+    } finally {
+      await runtime.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
   "SMS controls are ignored after hydration identifies a group MMS",
   { timeout: 5000 },
   async () => {

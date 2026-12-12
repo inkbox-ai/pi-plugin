@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: 0.7.42
-        version: 0.7.42
+        specifier: 0.7.54
+        version: 0.7.54
       zod:
         specifier: ^4.1.8
         version: 4.6.7
@@ -322,8 +322,8 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@inkbox/sdk@0.7.42':
-    resolution: {integrity: sha512-kr14vU981jt7MDhDbrPIkbAPxy7CM/B3U45aFl8ZYb4/ED4SJFS0EX2YXGsk+F9biopl9b0dVaktciLZpX4rYg==}
+  '@inkbox/sdk@0.7.54':
+    resolution: {integrity: sha512-myYJtMFFy3Sr4EJt+VSK+qcN/Yet7naYKfiphBTR5/QGle1aK0zUQ8ztJf2f+7yuojA6/6gj7+wrq56Bg4gAVQ==}
     engines: {node: '>=22'}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
@@ -1202,7 +1202,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@inkbox/sdk@0.7.42':
+  '@inkbox/sdk@0.7.54':
     dependencies:
       '@peculiar/x509': 2.2.0
       ajv: 8.20.0

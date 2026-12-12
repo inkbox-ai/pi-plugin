@@ -36,6 +36,27 @@ try {
     ]),
   );
   const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+  // Before an SDK release, serve the unreleased SDK this checkout was built with.
+  const sdk = manifest.pnpm?.overrides?.["@inkbox/sdk"]
+    ? (() => {
+        const [packed] = JSON.parse(
+          execFileSync("npm", [
+            "pack",
+            resolve("node_modules/@inkbox/sdk"),
+            "--json",
+            "--ignore-scripts",
+            "--pack-destination",
+            root,
+          ]),
+        );
+        return {
+          packed,
+          manifest: JSON.parse(
+            readFileSync("node_modules/@inkbox/sdk/package.json", "utf8"),
+          ),
+        };
+      })()
+    : null;
   const workspace = join(root, "workspace");
   mkdirSync(workspace);
   // Emulate the package's first public npm release without publishing anything.
@@ -51,6 +72,32 @@ try {
     }
     if (pathname === "/plugin.tgz") {
       createReadStream(join(root, artifact.filename)).pipe(res);
+      return;
+    }
+    if (sdk && pathname === "/sdk.tgz") {
+      createReadStream(join(root, sdk.packed.filename)).pipe(res);
+      return;
+    }
+    if (sdk && pathname === "/@inkbox/sdk") {
+      const { version } = sdk.manifest;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          name: sdk.manifest.name,
+          "dist-tags": { latest: version },
+          versions: {
+            [version]: {
+              ...sdk.manifest,
+              dist: {
+                integrity: sdk.packed.integrity,
+                shasum: sdk.packed.shasum,
+                tarball:
+                  "http://127.0.0.1:" + registry.address().port + "/sdk.tgz",
+              },
+            },
+          },
+        }),
+      );
       return;
     }
     if (pathname === "/@inkbox/pi-plugin") {

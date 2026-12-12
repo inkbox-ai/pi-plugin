@@ -20,6 +20,8 @@ export interface ToolDeps {
   config: {
     home: string;
     slackEnabled: boolean;
+    /** Remote operations removed from the catalog and refused. */
+    remoteToolsExclude?: string[];
     outbound: {
       approval: "auto" | "ask" | "allowlist";
       allowedRecipients: string[];

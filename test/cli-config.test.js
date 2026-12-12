@@ -283,6 +283,23 @@ test("YOLO is off until the profile or the environment turns it on", (t) => {
   );
 });
 
+test("INKBOX_REMOTE_TOOLS_EXCLUDE lists remote operations; unset or empty excludes none", (t) => {
+  const dir = home(t);
+  const env = { HOME: dir, INKBOX_PI_HOME: dir };
+  assert.deepEqual(loadConfig(env).remoteToolsExclude, []);
+  assert.deepEqual(
+    loadConfig({ ...env, INKBOX_REMOTE_TOOLS_EXCLUDE: "" }).remoteToolsExclude,
+    [],
+  );
+  assert.deepEqual(
+    loadConfig({
+      ...env,
+      INKBOX_REMOTE_TOOLS_EXCLUDE: " inkbox_call_place,,inkbox_email_send ",
+    }).remoteToolsExclude,
+    ["inkbox_call_place", "inkbox_email_send"],
+  );
+});
+
 test("a saved approval timeout and tool list belong to the identity they were saved for", (t) => {
   const dir = home(t);
   const env = { HOME: dir, INKBOX_PI_HOME: dir };

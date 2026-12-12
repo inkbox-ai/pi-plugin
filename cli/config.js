@@ -10,6 +10,14 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { problem } from "./errors.js";
 
+/** INKBOX_REMOTE_TOOLS_EXCLUDE: remote operations removed from the catalog. */
+export function remoteToolsExclude(env = process.env) {
+  return (env.INKBOX_REMOTE_TOOLS_EXCLUDE ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
 export function configHome(env = process.env) {
   return path.resolve(
     env.INKBOX_PI_HOME || path.join(env.HOME || homedir(), ".inkbox-pi"),
@@ -268,6 +276,7 @@ export function loadConfig(env = process.env) {
       (sameIdentity && saved.tunnelName) ||
       identity,
     allowedSenders: listSetting("INKBOX_PI_ALLOWED_SENDERS", "allowedSenders"),
+    remoteToolsExclude: remoteToolsExclude(env),
     tools: (sameIdentity && saved.tools) || {},
     outbound: (sameIdentity && saved.outbound) || {},
   };

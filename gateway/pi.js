@@ -10,9 +10,10 @@ import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
 
+import { remoteToolsExclude } from "../cli/config.js";
 import { A2A_RESPONSE_INSTRUCTIONS } from "../extension/a2a-outcome.js";
 
-import { hostProblem, modelProblem } from "./diagnostics.js";
+import { hostProblem, modelFailure } from "./diagnostics.js";
 import { createTurnRpc } from "./pi-rpc.js";
 import { restricted, turnFlags, piEnvironment } from "./preflight.js";
 import { frameInbound, systemContext } from "./prompts.js";
@@ -81,6 +82,8 @@ export function turnProfile(config) {
     tools: config.tools,
     outbound: config.outbound,
     slackEnabled: config.slackEnabled,
+    // Pi runs without INKBOX_ variables, so the exclusion travels in the profile.
+    remoteToolsExclude: config.remoteToolsExclude ?? remoteToolsExclude(),
     autoApproveInkboxTools: Boolean(
       config.autoApproveInkboxTools || config.yolo,
     ),
@@ -103,11 +106,13 @@ export function runPiTurn(
   askPermission,
   observe = {},
 ) {
-  const external = route.channel === "external";
+  // An event from an external source is analyzed without tools, unless the
+  // operator chose to run every tool without asking.
+  const analysisOnly = route.channel === "external" && !config.yolo;
   const args = [
     "--mode",
     "rpc",
-    ...(external
+    ...(analysisOnly
       ? ["--no-tools", ...restricted]
       : [
           "--skill",
@@ -135,7 +140,7 @@ export function runPiTurn(
       config.yolo || (askPermission && !askPermission.unattended),
     );
     env.INKBOX_PI_TURN = JSON.stringify({
-      context: external
+      context: analysisOnly
         ? EXTERNAL_CONTEXT
         : systemContext(config, route) +
           (route.channel === "a2a" ? "\n\n" + A2A_RESPONSE_INSTRUCTIONS : ""),
@@ -147,7 +152,7 @@ export function runPiTurn(
         : attended
           ? (config.autoAllowedTools ?? DEFAULT_AUTO_ALLOWED_TOOLS)
           : [],
-      profile: external ? null : turnProfile(config),
+      profile: analysisOnly ? null : turnProfile(config),
     });
     let child;
     try {
@@ -261,9 +266,7 @@ export function runPiTurn(
           buffer = "";
         }
       } catch (error) {
-        failure ??= hostProblem(
-          modelProblem(error?.piError ?? "", "pi-protocol"),
-        );
+        failure ??= modelFailure(error?.piError ?? "", "pi-protocol");
         buffer = "";
         stop();
       }
@@ -290,7 +293,7 @@ export function runPiTurn(
               : "";
           // A model request that failed before any tool ran changed nothing.
           throw Object.assign(
-            hostProblem(modelProblem(detail)),
+            modelFailure(detail),
             usedTool ? {} : { started: false },
           );
         }
@@ -302,7 +305,7 @@ export function runPiTurn(
           .join("")
           .trim();
         // A person's turn that ends without text has nothing to send.
-        if (!answer && (external || route.channel === "a2a"))
+        if (!answer && ["external", "a2a"].includes(route.channel))
           throw hostProblem("pi-incomplete");
         resolve(answer || "[SILENT]");
       } catch (error) {

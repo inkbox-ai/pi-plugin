@@ -17,8 +17,10 @@ export interface GatewayConfig {
   apiKey?: string;
   /** Run Inkbox tools without the per-call question. Pi's own tools still ask. Default: false. */
   autoApproveInkboxTools?: boolean;
-  /** Run every tool in a messaging turn without asking anyone. Default: false. */
+  /** Run every tool in every turn, external events included, without asking anyone. Default: false. */
   yolo?: boolean;
+  /** Remote Inkbox operations removed from the catalog. Default: INKBOX_REMOTE_TOOLS_EXCLUDE. */
+  remoteToolsExclude?: string[];
   /** Pi tools that run without asking the conversation. Default: read, grep, find, ls. */
   autoAllowedTools?: string[];
   /** How long an approval question waits for an answer. Default: 600. */

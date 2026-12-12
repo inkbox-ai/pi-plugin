@@ -9,6 +9,7 @@ import { checkPiModel, restricted, turnFlags } from "../gateway/preflight.js";
 import { frameInbound, systemContext } from "../gateway/prompts.js";
 import { failureCategory, startupProblem } from "../gateway/diagnostics.js";
 import { boundedReply } from "../gateway/reply-limits.js";
+import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
 
 async function executable(t, source) {
   const dir = await mkdtemp(join(tmpdir(), "pi-fixture-"));
@@ -139,6 +140,64 @@ test("incomplete/error model output is not delivered, and no private error detai
     (error) => error.category === "pi-auth" && error.started !== false,
   );
 });
+// How Pi's model client reports a refused request from the model gateway.
+const providerError = (status, code, reason, message) =>
+  status +
+  " " +
+  JSON.stringify({
+    error: { code, reason, message: message + ": " + reason, type: "invalid_request_error" },
+  });
+const refusals = [
+  ["included_credits_unavailable", 402, "payment_required", "payment required", "pi-quota"],
+  ["included_credits_exhausted", 402, "payment_required", "payment required", "pi-quota"],
+  ["spending_limit_reached", 402, "payment_required", "payment required", "pi-quota"],
+  ["model_capacity_reserved", 429, "capacity_reserved", "capacity reserved", "pi-quota"],
+  ["customer_model_key_rejected", 401, "model_key_invalid", "model key invalid", "pi-auth"],
+  ["customer_credits_exhausted", 402, "payment_required", "payment required", "pi-quota"],
+];
+function failedTurn(t, errorMessage) {
+  return run(
+    t,
+    rpcFixture(
+      "(prompt, accepted, settled) => [accepted, " +
+        JSON.stringify({
+          type: "message_end",
+          message: { role: "assistant", stopReason: "error", content: [], errorMessage },
+        }) +
+        ", settled]",
+    ),
+  );
+}
+test("a model call refused for account reasons carries the SDK's reply for its reason", async (t) => {
+  for (const [reason, status, code, message, category] of refusals) {
+    await assert.rejects(
+      failedTurn(t, providerError(status, code, reason, message)),
+      (error) =>
+        error.refusal === MODEL_REFUSAL_REPLIES[reason] &&
+        error.category === category &&
+        error.started === false,
+      reason,
+    );
+  }
+  // Pi can also refuse the prompt itself with the provider's text.
+  await assert.rejects(
+    refusal(t, "payment required: spending_limit_reached"),
+    (error) => error.refusal === MODEL_REFUSAL_REPLIES.spending_limit_reached,
+  );
+});
+test("rate limits, outages and other provider errors carry no reply and no provider text", async (t) => {
+  for (const errorMessage of [
+    '429 {"error":{"type":"rate_limit_error","message":"Rate limited: secret-fixture"}}',
+    '503 Service Unavailable: secret-fixture',
+    '402 {"error":{"code":"payment_required","message":"payment required: secret-fixture"}}',
+  ]) {
+    await assert.rejects(failedTurn(t, errorMessage), (error) =>
+      !("refusal" in error) &&
+      ["pi-unavailable", "pi-quota"].includes(error.category) &&
+      !String(error.message).includes("secret-fixture"),
+    );
+  }
+});
 test("a resumed session runs in the configured project directory", async (t) => {
   const fixture = await executable(
     t,
@@ -265,6 +324,7 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
       tools: { disable: ["inkbox_place_call"] },
       outbound: { approval: "ask" },
       slackEnabled: false,
+      remoteToolsExclude: [],
       autoApproveInkboxTools: false,
       yolo: false,
       signingKeyConfigured: false,
@@ -283,21 +343,46 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
 });
 test("YOLO runs every tool unasked, also with nobody to ask", async (t) => {
   const config = { identity: "fixture", yolo: true, autoAllowedTools: [] };
-  const task = {
-    channel: "a2a",
-    sender: "peer",
-    conversation: "task",
-    text: "Do it",
-  };
   const nobody = Object.assign(async () => "reject", { unattended: true });
-  const seen = await launch(t, config, task, nobody);
-  assert.deepEqual(seen.turn.autoAllowedTools, ["*"]);
-  assert.equal(seen.turn.attended, true);
-  assert.deepEqual(
-    [seen.turn.profile.autoApproveInkboxTools, seen.turn.profile.yolo],
-    [true, true],
+  for (const route of [
+    { channel: "a2a", sender: "peer", conversation: "task", text: "Do it" },
+    { channel: "call", sender: "+12025550102", conversation: "call", text: "Report" },
+    { channel: "external", sender: "source", text: '{"body":"data"}' },
+  ]) {
+    const seen = await launch(t, config, route, nobody);
+    assert.deepEqual(seen.turn.autoAllowedTools, ["*"], route.channel);
+    assert.equal(seen.turn.attended, true);
+    assert.deepEqual(
+      [seen.turn.profile.autoApproveInkboxTools, seen.turn.profile.yolo],
+      [true, true],
+    );
+    assert.ok(!seen.args.includes("--no-tools"), route.channel);
+    assert.ok(seen.args.includes("--tools"), route.channel);
+    assert.doesNotMatch(seen.turn.context, /No one in this turn can approve/);
+  }
+});
+test("INKBOX_REMOTE_TOOLS_EXCLUDE reaches the turn's tool profile", async (t) => {
+  const saved = process.env.INKBOX_REMOTE_TOOLS_EXCLUDE;
+  process.env.INKBOX_REMOTE_TOOLS_EXCLUDE = " inkbox_call_place, ,inkbox_note_delete";
+  t.after(() => {
+    if (saved === undefined) delete process.env.INKBOX_REMOTE_TOOLS_EXCLUDE;
+    else process.env.INKBOX_REMOTE_TOOLS_EXCLUDE = saved;
+  });
+  const route = { channel: "sms", sender: "+12025550102", conversation: "c", text: "hi" };
+  const seen = await launch(t, { identity: "fixture" }, route, attended);
+  assert.deepEqual(seen.turn.profile.remoteToolsExclude, [
+    "inkbox_call_place",
+    "inkbox_note_delete",
+  ]);
+  // Pi itself never sees the variable.
+  assert.deepEqual(seen.inkboxEnv, ["INKBOX_PI_TURN"]);
+  const configured = await launch(
+    t,
+    { identity: "fixture", remoteToolsExclude: ["inkbox_text_send"] },
+    route,
+    attended,
   );
-  assert.doesNotMatch(seen.turn.context, /No one in this turn can approve/);
+  assert.deepEqual(configured.turn.profile.remoteToolsExclude, ["inkbox_text_send"]);
 });
 test("with nobody to ask, no Pi tool runs unasked", async (t) => {
   const config = { identity: "fixture", autoAllowedTools: ["read", "bash"] };
