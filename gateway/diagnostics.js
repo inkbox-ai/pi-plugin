@@ -1,3 +1,4 @@
+import { modelRefusalReason, modelRefusalReply } from "@inkbox/sdk";
 import { problem } from "../cli/errors.js";
 
 const descriptions = {
@@ -33,10 +34,22 @@ const UNAVAILABLE =
 
 /** The category of a model error Pi reported, or the fallback when it is not a provider refusal. */
 export function modelProblem(detail, fallback = "pi-turn") {
+  const refusal = modelRefusalReason(detail);
+  if (refusal)
+    return refusal === "customer_model_key_rejected" ? "pi-auth" : "pi-quota";
   if (QUOTA.test(detail)) return "pi-quota";
   if (AUTH.test(detail)) return "pi-auth";
   if (UNAVAILABLE.test(detail)) return "pi-unavailable";
   return fallback;
+}
+
+/** A failed model call. A refusal for account reasons carries the reply to send; nothing else does. */
+export function modelFailure(detail, fallback) {
+  const refusal = modelRefusalReply(detail);
+  return Object.assign(
+    hostProblem(modelProblem(detail, fallback)),
+    refusal ? { refusal } : {},
+  );
 }
 
 export function modelFailureCode(category) {

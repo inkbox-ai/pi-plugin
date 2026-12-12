@@ -4,13 +4,16 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@inkbox/sdk': github:inkbox-ai/inkbox#79409bb0b02970aa1fde26552122d41b618255d8&path:/sdk/typescript
+
 importers:
 
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: 0.7.42
-        version: 0.7.42
+        specifier: github:inkbox-ai/inkbox#79409bb0b02970aa1fde26552122d41b618255d8&path:/sdk/typescript
+        version: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8#path:/sdk/typescript
       zod:
         specifier: ^4.1.8
         version: 4.6.7
@@ -322,8 +325,9 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@inkbox/sdk@0.7.42':
-    resolution: {integrity: sha512-kr14vU981jt7MDhDbrPIkbAPxy7CM/B3U45aFl8ZYb4/ED4SJFS0EX2YXGsk+F9biopl9b0dVaktciLZpX4rYg==}
+  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8#path:/sdk/typescript':
+    resolution: {path: /sdk/typescript, tarball: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8}
+    version: 0.7.54
     engines: {node: '>=22'}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
@@ -1202,7 +1206,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@inkbox/sdk@0.7.42':
+  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8#path:/sdk/typescript':
     dependencies:
       '@peculiar/x509': 2.2.0
       ajv: 8.20.0

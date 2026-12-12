@@ -1,6 +1,6 @@
 {
   "name": "@inkbox/pi-plugin",
-  "version": "0.7.43",
+  "version": "0.7.44",
   "description": "Give your Pi agent an Inkbox identity: email, SMS, iMessage, WhatsApp, Slack and phone calls.",
   "type": "module",
   "license": "MIT",
@@ -48,7 +48,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@inkbox/sdk": "0.7.42",
+    "@inkbox/sdk": "0.7.54",
     "zod": "^4.1.8"
   },
   "peerDependencies": {
@@ -60,5 +60,10 @@
     "tsx": "^4.20.0",
     "typescript": "~5.9.3"
   },
-  "packageManager": "pnpm@10.28.0"
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": {
+    "overrides": {
+      "@inkbox/sdk": "github:inkbox-ai/inkbox#79409bb0b02970aa1fde26552122d41b618255d8&path:/sdk/typescript"
+    }
+  }
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.44]
+
+- `inkbox_remote_tools` and `inkbox_remote_call` reach every operation in the identity's Inkbox tool catalog, not only those with a local counterpart. An operation with a local counterpart follows that tool's enable setting. Any other operation follows the group its name belongs to (for example, `inkbox_slack_*` follows `slack`), or the `remote` group when it belongs to none; Slack operations also need `slackEnabled`. Remote operations that mark email or texts read stay off until the matching local tool is enabled.
+- Remote operations the catalog marks read-only run without a question. Remote email, SMS, iMessage and WhatsApp sends are checked against `outbound.allowedRecipients` and approved per recipient; an iMessage or WhatsApp send to a `conversation_id`, and any other remote write, is refused while an allowlist is set.
+- Remote conversation and correspondence reads (`inkbox_conversations_list`, `inkbox_conversation_get`, `inkbox_contact_correspondence_list`) cover only channels whose groups are enabled, with calls following `calls` and Slack also needing `slackEnabled`. A read that names no channel needs every channel it would cover enabled.
+- Add `INKBOX_REMOTE_TOOLS_EXCLUDE` (`remoteToolsExclude` for an embedded runtime): a comma-separated list of remote operations to remove from the catalog and refuse.
+- A messaging turn or agent task whose model call is refused for an account reason the model gateway names (`included_credits_unavailable`, `included_credits_exhausted`, `spending_limit_reached`, `model_capacity_reserved`, `customer_model_key_rejected` or `customer_credits_exhausted`) is no longer retried and then dropped silently. The sender gets the Inkbox SDK's reply for that reason once, an agent task fails with it, and the delivery still ends `failed` with its model failure code. Rate limits, outages and other model errors are unchanged: retried, then recorded as failed with nothing sent, and provider error text is never sent.
+- Build against Inkbox SDK 0.7.54 for `modelRefusalReply`. Until that SDK version is published, development installs it from its source commit, and `./publish.sh --prod` refuses to release.
+- `yolo` now also covers external events: an `inbound.received` agent turn runs with every tool instead of none. Such a turn is never run again after it started; a failure is reported against the delivery.
+
 ## [0.7.43]
 
 - Route `computer.*` events about the agent's own computers to one session per computer, keyed by its computer ID. Repeat events share history and never mix into a contact's conversation. These turns run unattended and send no reply.

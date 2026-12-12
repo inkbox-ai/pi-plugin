@@ -12,13 +12,18 @@ const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 const sdk = manifest.dependencies["@inkbox/sdk"];
 if (!/^\d+\.\d+\.\d+$/.test(sdk))
   throw new Error("Pin an exact published SDK version.");
+const registry = "https://registry.npmjs.org/";
+// Before an SDK release, development builds against an unreleased SDK commit.
+const prerelease = manifest.pnpm?.overrides?.["@inkbox/sdk"];
+if (prerelease && production)
+  throw new Error("Replace the SDK override with its published version before release.");
+if (prerelease) console.log("Skipping SDK release checks: built against " + prerelease);
 const locked = readFileSync("pnpm-lock.yaml", "utf8").match(
   /\n {6}'@inkbox\/sdk':\n {8}specifier: (\S+)\n {8}version: (\S+)\n/,
 );
-if (locked?.[1] !== sdk || locked[2] !== sdk) {
+if (!prerelease && (locked?.[1] !== sdk || locked[2] !== sdk)) {
   throw new Error("Release manifest and lockfile versions do not agree.");
 }
-const registry = "https://registry.npmjs.org/";
 function npm(...args) {
   return JSON.parse(
     execFileSync("npm", [...args, "--json", "--registry", registry], {
@@ -26,7 +31,7 @@ function npm(...args) {
     }),
   );
 }
-if (npm("view", "@inkbox/sdk@" + sdk, "version") !== sdk) {
+if (!prerelease && npm("view", "@inkbox/sdk@" + sdk, "version") !== sdk) {
   throw new Error("Publish the matching Inkbox SDK before the Pi package.");
 }
 const folder = mkdtempSync(join(tmpdir(), "inkbox-pi-release-"));
