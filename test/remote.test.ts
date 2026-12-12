@@ -8,6 +8,7 @@ const readOnly = new Set([
   "inkbox_connected_tools",
   "inkbox_conversations_list",
   "inkbox_conversation_get",
+  "inkbox_contact_correspondence_list",
 ]);
 const catalogNames = [
   ...readOnly,
@@ -316,7 +317,7 @@ test("conversation reads cover only enabled channels", async (t) => {
   // A merged read would include the disabled channel.
   await assert.rejects(
     remote.call("inkbox_conversations_list", {}),
-    /Name an enabled channel/,
+    /Name only enabled channels/,
   );
   assert.equal(remote.execute.mock.callCount(), 0);
   await remote.call("inkbox_conversations_list", { channel: "email" });
@@ -331,7 +332,7 @@ test("Slack conversations stay closed until Slack is enabled", async (t) => {
     off.call("inkbox_conversation_get", { channel: "slack", conversation_id: "C1" }),
     /channel is not enabled/,
   );
-  await assert.rejects(off.call("inkbox_conversations_list", {}), /Name an enabled channel/);
+  await assert.rejects(off.call("inkbox_conversations_list", {}), /Name only enabled channels/);
   await off.call("inkbox_conversations_list", { channel: "whatsapp" });
   assert.equal(off.execute.mock.callCount(), 1);
   const on = await fixture(t, { catalog: conversations });
@@ -350,6 +351,79 @@ test("conversation reads are hidden when every channel is disabled", async (t) =
   assert.deepEqual(await remote.listed(), []);
   await assert.rejects(
     remote.call("inkbox_conversation_get", { channel: "email", conversation_id: "c" }),
+    /not enabled/,
+  );
+});
+
+const correspondence = "inkbox_contact_correspondence_list";
+
+test("contact correspondence covers only enabled channels", async (t) => {
+  const remote = await fixture(t, {
+    selection: { enable: [], disable: ["sms", "calls"] },
+    catalog: [correspondence],
+  });
+  assert.deepEqual(await remote.listed(), [correspondence]);
+  for (const channels of [["sms"], ["email", "calls"], []])
+    await assert.rejects(
+      remote.call(correspondence, { contact_id: "c", channels }),
+      /channel is not enabled/,
+      JSON.stringify(channels),
+    );
+  // Without a filter it would include the disabled channels.
+  await assert.rejects(
+    remote.call(correspondence, { contact_id: "c" }),
+    /Name only enabled channels/,
+  );
+  assert.equal(remote.execute.mock.callCount(), 0);
+  await remote.call(correspondence, {
+    contact_id: "c",
+    channels: ["email", "imessage", "whatsapp"],
+  });
+  assert.equal(remote.execute.mock.callCount(), 1);
+  assert.deepEqual(remote.asked, []);
+});
+
+test("contact correspondence keeps Slack closed until Slack is enabled", async (t) => {
+  const off = await fixture(t, { slackEnabled: false, catalog: [correspondence] });
+  await assert.rejects(
+    off.call(correspondence, { contact_id: "c", channels: ["slack"] }),
+    /channel is not enabled/,
+  );
+  await assert.rejects(
+    off.call(correspondence, { contact_id: "c" }),
+    /Name only enabled channels/,
+  );
+  await off.call(correspondence, { contact_id: "c", channels: ["email"] });
+  assert.equal(off.execute.mock.callCount(), 1);
+  // WhatsApp is not part of the unfiltered read, so disabling it does not block one.
+  const on = await fixture(t, {
+    selection: { enable: [], disable: ["whatsapp"] },
+    catalog: [correspondence],
+  });
+  await on.call(correspondence, { contact_id: "c" });
+  await assert.rejects(
+    on.call(correspondence, { contact_id: "c", channels: ["whatsapp"] }),
+    /channel is not enabled/,
+  );
+  assert.equal(on.execute.mock.callCount(), 1);
+});
+
+test("contact correspondence is hidden with every channel or the contacts group disabled", async (t) => {
+  const noChannels = await fixture(t, {
+    selection: {
+      enable: [],
+      disable: ["email", "sms", "imessage", "calls", "slack"],
+    },
+    catalog: [correspondence],
+  });
+  assert.deepEqual(await noChannels.listed(), []);
+  const noContacts = await fixture(t, {
+    selection: { enable: [], disable: ["contacts"] },
+    catalog: [correspondence],
+  });
+  assert.deepEqual(await noContacts.listed(), []);
+  await assert.rejects(
+    noContacts.call(correspondence, { contact_id: "c", channels: ["email"] }),
     /not enabled/,
   );
 });
