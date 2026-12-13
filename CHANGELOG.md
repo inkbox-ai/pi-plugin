@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.45]
+
+- Guide Pi to schedule future reminders received over messaging channels, including short delays, and to report when scheduling is unavailable.
+
 ## [0.7.44]
 
 - `inkbox_remote_tools` and `inkbox_remote_call` reach every operation in the identity's Inkbox tool catalog, not only those with a local counterpart. An operation with a local counterpart follows that tool's enable setting. Any other operation follows the group its name belongs to (for example, `inkbox_slack_*` follows `slack`), or the `remote` group when it belongs to none; Slack operations also need `slackEnabled`. Remote operations that mark email or texts read stay off until the matching local tool is enabled.
