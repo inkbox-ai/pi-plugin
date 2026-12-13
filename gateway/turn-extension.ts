@@ -1,5 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerInkbox } from "../extension/index.ts";
+import { isToolEnabled } from "../extension/selection.js";
+import { reminderGuidance } from "./prompts.js";
 import { PERMISSION_TITLE, permissionRequest } from "./pi-rpc.js";
 
 type Ui = {
@@ -91,8 +93,31 @@ export default function gatewayTurn(pi: ExtensionAPI) {
       model?.provider && model.id
         ? "\nCurrent model: " + model.provider + "/" + model.id
         : "";
+    let reminders = "";
+    if (turn.profile) {
+      // A schedule write has no recipients to check against an allowlist.
+      // The identity's live catalog still decides whether the operation exists.
+      const { tools, outbound, remoteToolsExclude } = turn.profile;
+      const active = pi.getActiveTools();
+      const canLookupSchedule =
+        (turn.attended ||
+          turn.profile.autoApproveInkboxTools ||
+          outbound?.approval === "auto") &&
+        active.includes("inkbox_remote_tools") &&
+        active.includes("inkbox_remote_call") &&
+        !remoteToolsExclude?.includes("inkbox_schedule_create") &&
+        !outbound?.allowedRecipients?.length &&
+        outbound?.approval !== "allowlist" &&
+        isToolEnabled(
+          { name: "inkbox_schedule_create", group: "remote", defaultEnabled: true },
+          new Set(tools?.enable),
+          new Set(tools?.disable),
+        );
+      // A Chat process can serve many turns. Refresh the time for each one.
+      reminders = "\n\n" + reminderGuidance(canLookupSchedule);
+    }
     return {
-      systemPrompt: event.systemPrompt + "\n\n" + turn.context + selected,
+      systemPrompt: event.systemPrompt + "\n\n" + turn.context + selected + reminders,
     };
   });
 }

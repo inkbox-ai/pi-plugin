@@ -361,6 +361,8 @@ test(
       assert.match(system, /coding assistant running inside pi/i);
       for (const expected of [
         "# Messaging channels",
+        "# Future reminders",
+        "inkbox_schedule_create",
         "You are an Inkbox agent running in the Pi coding agent harness",
         "@fixture",
         "SMS number +12025550101",

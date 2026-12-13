@@ -1,5 +1,5 @@
 /**
- * @param {import("./tools/types.ts").RegisteredTool} tool
+ * @param {Pick<import("./tools/types.ts").RegisteredTool, "name" | "group" | "defaultEnabled" | "sensitive">} tool
  * @param {Set<string>} enable
  * @param {Set<string>} disable
  */

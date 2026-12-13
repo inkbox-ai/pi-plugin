@@ -2,7 +2,7 @@
 
 ## [0.7.45]
 
-- Guide Pi to schedule future reminders received over messaging channels, including short delays, and to report when scheduling is unavailable.
+- Guide Pi to use durable schedules for reminders in Chat and incoming messages, including short delays. Refresh the time on each turn and account for tool availability and outbound restrictions.
 
 ## [0.7.44]
 

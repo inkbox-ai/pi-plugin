@@ -22,6 +22,7 @@ function host() {
     commands,
     handlers,
     pi: {
+      getActiveTools: () => [...tools.keys()],
       registerTool: (t) => tools.set(t.name, t),
       registerCommand: (name, c) => commands.set(name, c),
       on: (name, handler) => handlers.set(name, handler),
@@ -778,4 +779,43 @@ test("an approval names every recipient before any text the agent chose", async 
   assert.ok(metadata.startsWith('{"attachments":["a.txt"]'));
   // Text the agent chose cannot add a line of its own.
   assert.equal(shown[0].split("\n").length, 3);
+});
+
+test("gateway reminder guidance respects available tools and outbound restrictions", (t) => {
+  t.after(() => delete process.env.INKBOX_PI_TURN);
+  function prompt(overrides, attended = true) {
+    const { pi, handlers } = host();
+    process.env.INKBOX_PI_TURN = JSON.stringify({
+      context: "",
+      attended,
+      autoAllowedTools: [],
+      profile: overrides === null ? null : profile(t, overrides),
+    });
+    gatewayTurn(pi);
+    return handlers.get("before_agent_start")({ systemPrompt: "Base" }, {}).systemPrompt;
+  }
+  const enabled = prompt({});
+  assert.match(enabled, /two minutes.*durable schedule/);
+  assert.match(enabled, /inkbox_remote_tools.*inkbox_schedule_create.*inkbox_remote_call/);
+  assert.match(enabled, /already due.*without scheduling it again/);
+  assert.match(enabled, /without relative delay wording/);
+  assert.match(enabled, /Current UTC time: [0-9T:.\-]+Z/);
+  for (const overrides of [
+    { tools: { disable: ["remote"] } },
+    { tools: { disable: ["inkbox_remote_tools"] } },
+    { tools: { disable: ["inkbox_remote_call"] } },
+    { tools: { disable: ["inkbox_schedule_create"] } },
+    { remoteToolsExclude: ["inkbox_schedule_create"] },
+    { outbound: { allowedRecipients: ["a@example.com"] } },
+    { outbound: { approval: "allowlist" } },
+  ]) {
+    const restricted = prompt(overrides);
+    assert.doesNotMatch(restricted, /inkbox_remote_|inkbox_schedule_create/);
+    assert.match(restricted, /another configured durable scheduler only if permitted/);
+    assert.match(restricted, /Never work around a refusal/);
+    assert.match(restricted, /Never sleep, wait in this turn, or launch a delayed shell command/);
+  }
+  assert.doesNotMatch(prompt({}, false), /inkbox_schedule_create/);
+  assert.match(prompt({ autoApproveInkboxTools: true }, false), /inkbox_schedule_create/);
+  assert.doesNotMatch(prompt(null), /Future reminders/);
 });
