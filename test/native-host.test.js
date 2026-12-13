@@ -235,6 +235,8 @@ test(
       "Done once.",
     );
     assert.match(JSON.stringify(requests[0].system), /Hosted instructions\./);
+    assert.match(JSON.stringify(requests[0].system), /# Future reminders/);
+    assert.match(JSON.stringify(requests[0].system), /inkbox_schedule_create/);
     assert.equal(requests[0].model, "model-a");
     host.release("r1");
 

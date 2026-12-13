@@ -296,3 +296,16 @@ export function stripMarkdown(text) {
     })
     .join("\n");
 }
+
+/** Shared by incoming messages and Chat, including scheduled Chat turns. */
+export function reminderGuidance(canLookupSchedule) {
+  const lookup = canLookupSchedule
+    ? ' Look up inkbox_remote_tools({name: "inkbox_schedule_create"}). If listed, use inkbox_remote_call with its schema. For one-time reminders use timing.kind "once" and an absolute ISO 8601 at with UTC offset.'
+    : "";
+  return `# Future reminders
+
+- Current UTC time: ${new Date().toISOString()}. When a scheduled task is already due, carry it out now without scheduling it again.
+- For a future reminder or delayed message, even one due in two minutes, create a durable schedule now.${lookup} If Inkbox scheduling is absent, use another configured durable scheduler only if permitted. Respect approvals and restrictions. Never work around a refusal. If you cannot schedule it, tell the requester "I cannot schedule this reminder" and explain why.
+- Write the task as the action to perform when due, without relative delay wording. For delivery outside Chat, specify the channel, recipient, exact message and a channel send tool. A scheduled Chat reply alone will not deliver it.
+- Never sleep, wait in this turn, or launch a delayed shell command. The machine can stop or restart. Do not send early. Confirm only after the scheduler reports success.`;
+}
