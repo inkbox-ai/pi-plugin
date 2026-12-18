@@ -1127,3 +1127,52 @@ test(
     }
   },
 );
+
+
+test("queued verified input rechecks its route after losing optional context", { timeout: 5000 }, async (t) => {
+  try {
+    import.meta.resolve("@inkbox/sdk/conversation");
+  } catch (error) {
+    if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return t.skip("Conversation SDK unavailable");
+    throw error;
+  }
+  const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+  const config = { home, localDelivery: true };
+  const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
+  const replies = [];
+  const deps = {
+    identity,
+    client: {},
+    async turn(_, route, file, signal, permissions, options) {
+      assert.equal(options.background, undefined);
+      await writeFile(file, route.text);
+      return "Fine.";
+    },
+    async reply(route) { replies.push(route.message); },
+  };
+  let runtime = createGatewayRuntime(config, deps, { paused: true });
+  try {
+    const event = sms("1");
+    event.hosted_delivery = {
+      version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
+      conversation: {
+        version: 1, mode: "persistent", activation_id: "active", organization_id: "organization",
+        identity_id: identity.id, execution_id: "execution", scope_revision: "revision",
+        channel: "sms", conversation_id: "thread-a", trigger_id: event.id, live_ids: ["1"],
+        history: [], facts: ["temporary"], memories: [], recent: [], truncated: false,
+      },
+    };
+    assert.equal(await runtime.dispatchConversation(event), "pending");
+    await runtime.close();
+    runtime = createGatewayRuntime(config, deps);
+    while (runtime.eventState(event.id) !== "done")
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(replies, ["1"]);
+  } finally {
+    await runtime.close();
+    if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});

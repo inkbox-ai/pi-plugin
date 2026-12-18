@@ -2,7 +2,7 @@
 
 ## [0.7.46]
 
-- Keep hosted conversation history separate from the live request and support scoped replies and prompt schedules in isolated turns.
+- Keep hosted conversation history separate from the live request and support scoped replies in isolated turns.
 
 ## [0.7.45]
 

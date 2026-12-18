@@ -726,10 +726,11 @@ export function createGatewayRuntime(
     }
     let answer = job.answer;
     if (job.state === "queued") {
-      if (route.requiresBackground && !backgrounds.has(job.id)) {
-        mark.run("failed", job.id);
-        return;
-      }
+      // A queued turn can outlive its optional snapshot. Run the same current
+      // sender, task and session checks as an ordinary delivery before submission.
+      const background = backgrounds.get(job.id);
+      const expired = route.requiresBackground && !background;
+      if (expired) delete route.requiresBackground;
       const session = getSession.get(job.thread);
       if (
         (session?.sequence != null &&
@@ -743,6 +744,7 @@ export function createGatewayRuntime(
         if (!signal.aborted) mark.run("ignored", job.id);
         return;
       }
+      if (expired) route.requiresBackground = false;
       if (signal.aborted) return;
       const mediaWait = db
         .prepare("SELECT deadline FROM media_wait WHERE job=?")
@@ -847,7 +849,7 @@ export function createGatewayRuntime(
           file,
           signal,
           permissionFor(job, route, signal),
-          { placedCall: (callId) => recordCall(callId, route), background: backgrounds.get(job.id) },
+          { placedCall: (callId) => recordCall(callId, route), background },
         );
         if (signal.aborted) return;
         if (route.channel === "a2a") parseA2AOutcome(answer);
