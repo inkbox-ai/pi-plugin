@@ -77,6 +77,7 @@ export interface VerifiedEvent {
   event_type: string;
   data: unknown;
   companion?: unknown;
+  hosted_delivery?: Record<string, unknown>;
 }
 
 export type EventState =
@@ -91,6 +92,7 @@ export interface GatewayRuntime {
   eventResult(eventId: string): string | null;
   /** Admits an event once and returns its outcome; a repeat returns the current one. */
   dispatch(event: VerifiedEvent): DeliveryOutcome;
+  dispatchConversation(event: VerifiedEvent): Promise<DeliveryOutcome>;
   outcome(eventId: string): DeliveryOutcome;
   quarantine(eventId: string): void;
   activity(): { pending: number; uncertain: number };

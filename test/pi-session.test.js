@@ -8,6 +8,7 @@ import {
   mkdirSync,
   writeFileSync,
   readFileSync,
+  readdirSync,
   rmSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -1498,3 +1499,50 @@ test(
     );
   },
 );
+
+test("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
+  try {
+    import.meta.resolve("@inkbox/sdk/conversation");
+  } catch (error) {
+    if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return t.skip("Conversation SDK unavailable");
+    throw error;
+  }
+  const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
+  t.after(() => {
+    if (prior === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = prior;
+  });
+  const fixture = smsFixture();
+  const { runtime, requests, finished, workspace, submit } = await session(
+    t, fixture, () => "Received", { localDelivery: true },
+  );
+  const event = fixture.event("one", "owners-chat", "live request");
+  event.hosted_delivery = {
+    version: 1, activation_id: "activation", event_id: event.id, starts_agent: true,
+    conversation: {
+      version: 1, mode: "persistent", organization_id: "organization",
+      identity_id: fixture.identity.id, activation_id: "activation", execution_id: "execution",
+      scope_revision: "scope", channel: "sms", conversation_id: "owners-chat",
+      trigger_id: event.id, live_ids: ["one"], truncated: false,
+      history: [{ id: "prior", revision: "1", at: "2026-01-02T12:00:00Z",
+        speaker: "Pat", direction: "outbound", text: "transient-history" }],
+      facts: ["transient-fact"], memories: [], recent: [],
+    },
+  };
+  await assert.rejects(runtime.dispatchConversation({ ...event, id: "other" }));
+  assert.equal(await runtime.dispatchConversation(event), "pending");
+  assert.equal(await runtime.dispatchConversation(event), "pending");
+  await finished("one");
+  assert.match(JSON.stringify(requests[0].messages), /transient-history/);
+  assert.match(JSON.stringify(requests[0].messages), /transient-fact/);
+  submit("two", "owners-chat", "next request");
+  await finished("two");
+  assert.equal(requests.length, 2);
+  assert.match(JSON.stringify(requests[1].messages), /live request/);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /transient-/);
+  const root = join(workspace, "..");
+  const files = readdirSync(root, { recursive: true }).filter(name => /\.(jsonl|sqlite)(-wal)?$/.test(name));
+  assert(files.some(name => name.endsWith(".jsonl")));
+  for (const file of files) assert(!readFileSync(join(root, file)).includes("transient-"));
+});

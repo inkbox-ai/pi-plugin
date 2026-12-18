@@ -140,6 +140,7 @@ export function runPiTurn(
       config.yolo || (askPermission && !askPermission.unattended),
     );
     env.INKBOX_PI_TURN = JSON.stringify({
+      background: observe.background,
       context: analysisOnly
         ? EXTERNAL_CONTEXT
         : systemContext(config, route) +

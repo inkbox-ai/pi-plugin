@@ -1,3 +1,4 @@
+import { persistentConversation } from "./conversation.js";
 import { identityStatus } from "./identity-status.js";
 import { journalDirectory } from "./journal.js";
 import {
@@ -217,7 +218,10 @@ export function createGatewayRuntime(
   }
 
   // The job is the work this event's outcome follows; none when it needs no turn.
-  function admit(event) {
+  const backgrounds = new Map();
+  function admit(event, conversation) {
+    if (event.hosted_delivery && "conversation" in event.hosted_delivery && !conversation)
+      throw new Error("Hosted conversation requires verified dispatch.");
     if (closed) throw new Error("Gateway closed.");
     if (typeof event?.id !== "string" || !event.id || event.id.length > 256)
       throw new Error("Missing event identifier.");
@@ -268,6 +272,10 @@ export function createGatewayRuntime(
         ? externalRoute(event, config.allowedSenders)
         : parseRoute(event, identity, config.allowedSenders, config);
     if (!route) return { result: "ignored" };
+    if (conversation) {
+      route.memories = [];
+      route.requiresBackground = Boolean(conversation.context);
+    }
     // The report of a call this agent placed belongs to whoever asked for it.
     if (route.channel === "call" && route.callOutbound) {
       const placed = db
@@ -435,7 +443,14 @@ export function createGatewayRuntime(
     return "uncertain";
   }
 
-  function dispatch(event) {
+  async function dispatchConversation(event) {
+    if (!config.localDelivery) throw new Error("Expected a hosted delivery.");
+    event = structuredClone(event);
+    const conversation = await persistentConversation(event, identity.id, config.contactMemories);
+    return dispatch(event, conversation);
+  }
+
+  function dispatch(event, conversation) {
     const known = outcome(event.id);
     if (known !== "absent") return known;
     db.prepare(
@@ -444,12 +459,16 @@ export function createGatewayRuntime(
     ).run();
     if (db.prepare("SELECT count(*) n FROM dispatches").get().n >= 20000)
       throw new Error("Delivery receipt capacity reached.");
+    let pending;
     transaction(() => {
-      const { job } = admit(event);
+      const { job, result } = admit(event, conversation);
+      if (conversation?.context && result === "accepted") pending = job;
       db.prepare(
         "INSERT INTO dispatches(event,job,received) VALUES(?,?,unixepoch())",
       ).run(event.id, job ?? null);
     });
+    if (pending && stateOf.get(pending)?.state === "queued")
+      backgrounds.set(pending, conversation.context);
     return outcome(event.id);
   }
 
@@ -480,6 +499,7 @@ export function createGatewayRuntime(
       // A running turn may already have acted through a tool; never replay
       // it or report its effects as rolled back after an abort.
       mark.run(row.state === "running" ? "uncertain" : "canceled", row.id);
+      backgrounds.delete(row.id);
       active.get(row.id)?.controller.abort();
     }
     if (job.command === "/clear" || job.command === "/new") {
@@ -706,6 +726,10 @@ export function createGatewayRuntime(
     }
     let answer = job.answer;
     if (job.state === "queued") {
+      if (route.requiresBackground && !backgrounds.has(job.id)) {
+        mark.run("failed", job.id);
+        return;
+      }
       const session = getSession.get(job.thread);
       if (
         (session?.sequence != null &&
@@ -775,7 +799,7 @@ export function createGatewayRuntime(
         if (session && !getSession.get(job.thread))
           rmSync(pathFor(session.revision), { force: true });
       } else {
-        route.contact = contact;
+        if (route.requiresBackground === undefined) route.contact = contact;
         if (route.group) route.memories = [];
         if (route.channel === "call") {
           if (!route.replyVia) {
@@ -823,7 +847,7 @@ export function createGatewayRuntime(
           file,
           signal,
           permissionFor(job, route, signal),
-          { placedCall: (callId) => recordCall(callId, route) },
+          { placedCall: (callId) => recordCall(callId, route), background: backgrounds.get(job.id) },
         );
         if (signal.aborted) return;
         if (route.channel === "a2a") parseA2AOutcome(answer);
@@ -1047,6 +1071,7 @@ export function createGatewayRuntime(
           .catch(done.reject)
           .finally(() => {
             active.delete(job.id);
+            if (stateOf.get(job.id)?.state !== "queued") backgrounds.delete(job.id);
             schedule();
           });
         active.set(job.id, {
@@ -1077,7 +1102,8 @@ export function createGatewayRuntime(
       schedule();
     },
     acceptVerified,
-    dispatch,
+    dispatch: (event) => dispatch(event),
+    dispatchConversation,
     outcome,
     quarantine(eventId) {
       if (outcome(eventId) === "pending")
@@ -1129,6 +1155,7 @@ export function createGatewayRuntime(
     close() {
       if (!closeTask) {
         closed = true;
+        backgrounds.clear();
         clearTimeout(timer);
         for (const work of active.values()) work.controller.abort();
         closeTask = Promise.allSettled(

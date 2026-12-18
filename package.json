@@ -1,6 +1,6 @@
 {
   "name": "@inkbox/pi-plugin",
-  "version": "0.7.45",
+  "version": "0.7.46",
   "description": "Give your Pi agent an Inkbox identity: email, SMS, iMessage, WhatsApp, Slack and phone calls.",
   "type": "module",
   "license": "MIT",
@@ -16,6 +16,7 @@
     "node": ">=22.19.0"
   },
   "exports": {
+    "./conversation": "./gateway/conversation.js",
     "./runtime": "./gateway/index.js"
   },
   "bin": {

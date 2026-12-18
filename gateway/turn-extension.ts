@@ -33,13 +33,27 @@ export default function gatewayTurn(pi: ExtensionAPI) {
     throw new Error("This extension is loaded only by the Inkbox gateway.");
   // Keep the turn description out of the environment of commands the agent runs.
   delete process.env.INKBOX_PI_TURN;
-  saved[SAVED] = raw;
+
   const turn = JSON.parse(raw) as {
     context: string;
+    background?: string;
     attended: boolean;
     autoAllowedTools: string[];
     profile: Parameters<typeof registerInkbox>[1] | null;
   };
+  const { background, ...reusable } = turn;
+  saved[SAVED] = JSON.stringify(reusable);
+  // Pi passes a request-local copy here. Neither the session nor compaction
+  // sees the extra entry. The gateway uses a new process for each delivery.
+  if (background) {
+    pi.on("context", (event) => ({
+      messages: [
+        { role: "custom", customType: "inkbox.background", content: background,
+          display: false, timestamp: Date.now() },
+        ...event.messages,
+      ],
+    }));
+  }
   const ask = async (
     ui: Ui,
     key: string,
