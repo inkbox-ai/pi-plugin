@@ -1129,7 +1129,7 @@ test(
 );
 
 
-test("queued verified input rechecks its route after losing optional context", { timeout: 5000 }, async (t) => {
+test("queued input reauthorizes fresh context after a restart", { timeout: 5000 }, async (t) => {
   try {
     import.meta.resolve("@inkbox/sdk/conversation");
   } catch (error) {
@@ -1141,11 +1141,22 @@ test("queued verified input rechecks its route after losing optional context", {
   const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
   process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
   const replies = [];
+  const event = sms("1");
+  const reads = [];
   const deps = {
-    identity,
+    identity: {
+      ...identity,
+      async refreshHostedConversation(ref) {
+        reads.push(ref);
+        const fresh = structuredClone(event);
+        fresh.hosted_delivery.conversation.facts = ["recovered"];
+        return fresh;
+      },
+    },
     client: {},
     async turn(_, route, file, signal, permissions, options) {
-      assert.equal(options.background, undefined);
+      assert.match(options.background, /recovered/);
+      assert.doesNotMatch(options.background, /temporary/);
       await writeFile(file, route.text);
       return "Fine.";
     },
@@ -1153,7 +1164,6 @@ test("queued verified input rechecks its route after losing optional context", {
   };
   let runtime = createGatewayRuntime(config, deps, { paused: true });
   try {
-    const event = sms("1");
     event.hosted_delivery = {
       version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
       conversation: {
@@ -1169,6 +1179,7 @@ test("queued verified input rechecks its route after losing optional context", {
     while (runtime.eventState(event.id) !== "done")
       await new Promise((resolve) => setTimeout(resolve, 5));
     assert.deepEqual(replies, ["1"]);
+    assert.deepEqual(reads, [{ activationId: "active", eventId: event.id }]);
   } finally {
     await runtime.close();
     if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;

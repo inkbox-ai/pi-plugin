@@ -1530,6 +1530,7 @@ test("hosted background reaches Pi's request but never a reopened session", { ti
       facts: ["transient-fact"], memories: [], recent: [],
     },
   };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(event);
   await assert.rejects(runtime.dispatchConversation({ ...event, id: "other" }));
   assert.equal(await runtime.dispatchConversation(event), "pending");
   assert.equal(await runtime.dispatchConversation(event), "pending");
