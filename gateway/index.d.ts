@@ -67,10 +67,10 @@ export type ModelFailureCode =
   | "model_auth_failed"
   | "model_unavailable";
 
-/** A delivery's outcome. A failure the model provider caused carries its code. */
+/** A delivery's outcome. Classified failures carry their code. */
 export type DeliveryOutcome =
   | "absent" | "pending" | "completed" | "failed" | "uncertain"
-  | { state: "failed"; code: ModelFailureCode };
+  | { state: "failed"; code: ModelFailureCode | "native_dispatch_failed" };
 
 export interface VerifiedEvent {
   id: string;
