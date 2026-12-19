@@ -46,13 +46,16 @@ export default function gatewayTurn(pi: ExtensionAPI) {
   // Pi passes a request-local copy here. Neither the session nor compaction
   // sees the extra entry. The gateway uses a new process for each delivery.
   if (background) {
-    pi.on("context", (event) => ({
-      messages: [
-        { role: "custom", customType: "inkbox.background", content: background,
-          display: false, timestamp: Date.now() },
-        ...event.messages,
-      ],
-    }));
+    pi.on("context", (event) => {
+      // Keep resumed exchanges in place and present any gaps beside this input.
+      const live = event.messages.findLastIndex((message) => message.role === "user");
+      const messages = event.messages.slice();
+      messages.splice(Math.max(0, live), 0, {
+        role: "custom", customType: "inkbox.background", content: background,
+        display: false, timestamp: Date.now(),
+      });
+      return { messages };
+    });
   }
   const ask = async (
     ui: Ui,

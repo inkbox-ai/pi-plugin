@@ -28,7 +28,7 @@ const channels = new Map([
   ["call.ended", "call"],
 ]);
 // Load on demand so ordinary deliveries also work with earlier SDK versions.
-async function prepare(event, identity, activation, isolated, includeMemories = true) {
+async function prepare(event, identity, activation, isolated, includeMemories = true, sources) {
   const sdk = "@inkbox/sdk/conversation";
   const { validateConversation, prepareConversation, conversationReference } = await import(sdk);
   const delivery = event.hosted_delivery;
@@ -91,6 +91,7 @@ async function prepare(event, identity, activation, isolated, includeMemories = 
   }
   const prepared = prepareConversation(includeMemories ? b : { ...b, memories: [] }, {
     budget: isolated?.budget ?? 8000,
+    knownIds: sources?.knownIds(b.history),
   });
   const context = [
     prepared.history.length ? JSON.stringify(prepared.history) : "",
@@ -108,13 +109,14 @@ async function prepare(event, identity, activation, isolated, includeMemories = 
       : "",
   };
 }
-export async function persistentConversation(event, identity, includeMemories = true) {
+export async function persistentConversation(event, identity, includeMemories = true, sources) {
   return prepare(
     event,
     identity,
     process.env.INKBOX_HOSTED_ACTIVATION_ID,
     undefined,
     includeMemories,
+    sources,
   );
 }
 function operationId(execution, call) {

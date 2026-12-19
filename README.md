@@ -216,7 +216,7 @@ A hosting platform that delivers events, manages webhook subscriptions and provi
 
 ## Hosted conversation context
 
-On compatible hosted installations, Pi can use recent conversation history and contact notes as read-only background for the current turn. The incoming message remains a separate request. The plugin does not import the background into your saved chat. If you disable contact memories, those memories are omitted.
+On compatible hosted installations, Pi can use recent conversation history and contact notes as read-only background for the current turn. The incoming message remains a separate request. These turns use a session specific to the conversation and its access scope. The plugin does not import the background into your saved chat. If you disable contact memories, those memories are omitted.
 
 An isolated turn can use only the tools available for that delivery. For an incoming agent task, it can read that task and send a worker reply. It cannot start a new task.
 

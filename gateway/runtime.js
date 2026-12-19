@@ -1,3 +1,4 @@
+import { sessionSources } from "./session-sources.js";
 import { persistentConversation } from "./conversation.js";
 import { identityStatus } from "./identity-status.js";
 import { journalDirectory } from "./journal.js";
@@ -10,6 +11,7 @@ import { createContactResolver, describeSender } from "./contacts.js";
 import { stripMarkdown } from "./prompts.js";
 import { DatabaseSync } from "node:sqlite";
 import {
+  existsSync,
   mkdirSync,
   chmodSync,
   copyFileSync,
@@ -135,6 +137,12 @@ export function createGatewayRuntime(
       CREATE TABLE IF NOT EXISTS sessions (
         thread TEXT PRIMARY KEY, revision TEXT NOT NULL, actor TEXT, sequence INTEGER
       );
+      CREATE TABLE IF NOT EXISTS conversation_sources (
+        thread TEXT NOT NULL, job TEXT NOT NULL, direction TEXT NOT NULL, source TEXT,
+        content TEXT NOT NULL, entry TEXT NOT NULL, fingerprint TEXT NOT NULL, revision TEXT,
+        PRIMARY KEY(job,direction)
+      );
+      CREATE INDEX IF NOT EXISTS conversation_source ON conversation_sources(thread,source,direction);
       CREATE TABLE IF NOT EXISTS placed_calls(call TEXT PRIMARY KEY, thread TEXT NOT NULL, payload TEXT NOT NULL, placed INTEGER NOT NULL);
       DELETE FROM placed_calls WHERE placed < unixepoch() - 604800;
       CREATE TABLE IF NOT EXISTS dispatches(event TEXT PRIMARY KEY, job TEXT, quarantined INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL)`);
@@ -286,6 +294,10 @@ export function createGatewayRuntime(
         route.person = route.requester.person ?? null;
         route.thread = placed.thread;
       }
+    }
+    if (conversation) {
+      // Never use an address-book match to cross a hosted conversation boundary.
+      route.thread = digest("conversation", conversation.session_key, route.conversationThread);
     }
     // Distinct subscriptions can deliver a single source message under different event IDs.
     let id = digest(
@@ -502,6 +514,7 @@ export function createGatewayRuntime(
     if (job.command === "/clear" || job.command === "/new") {
       delivery.clear(job);
       permissions.clear(job.thread);
+      db.prepare("DELETE FROM conversation_sources WHERE thread=?").run(job.thread);
       db.prepare("DELETE FROM sessions WHERE thread=?").run(job.thread);
       return (
         "Conversation cleared. Your next message starts a new session." +
@@ -723,7 +736,8 @@ export function createGatewayRuntime(
     }
     let answer = job.answer;
     if (job.state === "queued") {
-      const session = getSession.get(job.thread);
+      let session = getSession.get(job.thread);
+      if (route.requiresBackground && session && !existsSync(pathFor(session.revision))) session = undefined;
       if (
         (session?.sequence != null &&
           job.sequence != null &&
@@ -755,13 +769,13 @@ export function createGatewayRuntime(
       if (route.group && route.person) {
         route.person = null;
         route.memories = [];
-        route.thread = route.conversationThread;
+        if (!route.requiresBackground) route.thread = route.conversationThread;
         db.prepare(
           "UPDATE jobs SET thread=?, actor=?, payload=? WHERE id=?",
         ).run(route.thread, route.sender, JSON.stringify(route), job.id);
         return;
       }
-      const contact = await describeSender(route, resolveContact);
+      const contact = route.requiresBackground ? null : await describeSender(route, resolveContact);
       if (signal.aborted) return;
       // The address book can know a sender the event did not name. Their
       // messages and commands belong to that person's one session.
@@ -804,6 +818,7 @@ export function createGatewayRuntime(
           // their answer to the follow-up will arrive in.
           const target = route.replyVia;
           if (
+            !route.requiresBackground &&
             target?.followUp &&
             target.conversation &&
             !route.person &&
@@ -818,6 +833,10 @@ export function createGatewayRuntime(
           }
         }
         let background;
+        const sources = route.requiresBackground && turn === runPiTurn
+          ? await sessionSources(db, job, session && pathFor(session.revision))
+          : undefined;
+        if (signal.aborted || closed) return;
         if (route.requiresBackground) {
           try {
             if (!config.localDelivery || !route.backgroundRef)
@@ -827,7 +846,17 @@ export function createGatewayRuntime(
             const fresh = await refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, {
               reference: route.backgroundRef,
             });
-            background = (await persistentConversation(fresh, identity.id, config.contactMemories)).context;
+            const current = await persistentConversation(fresh, identity.id, config.contactMemories, sources);
+            if (signal.aborted || closed) return;
+            const thread = digest("conversation", current.session_key, route.conversationThread);
+            if (thread !== job.thread) {
+              // Access changed while waiting. Acquire the new lane before opening a transcript.
+              route.thread = thread;
+              db.prepare("UPDATE jobs SET thread=?,payload=? WHERE id=? AND state='queued'")
+                .run(thread, JSON.stringify(route), job.id);
+              return;
+            }
+            background = current.context;
           } catch (error) {
             if (signal.aborted || closed) return;
             // No native work has started. Keep the reference, never the
@@ -900,6 +929,7 @@ export function createGatewayRuntime(
         flush(file);
         flush(dir);
         transaction(() => {
+          sources?.commit(file, route, answer);
           delivery.seen(notes);
           delete route.deliveryContext;
           delete route.contact;
@@ -968,6 +998,9 @@ export function createGatewayRuntime(
         db.prepare(
           "INSERT OR REPLACE INTO outbound(channel,message,job) VALUES(?,?,?)",
         ).run(destination.channel, result.id, job.id);
+        if (route.requiresBackground)
+          db.prepare("UPDATE conversation_sources SET source=? WHERE job=? AND direction='outbound'")
+            .run(digest(result.id), job.id);
         delivery.bind(job.id, destination.channel, result.id);
         state =
           db

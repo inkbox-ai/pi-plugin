@@ -1515,7 +1515,7 @@ test("hosted background reaches Pi's request but never a reopened session", { ti
   });
   const fixture = smsFixture();
   const { runtime, requests, finished, workspace, submit } = await session(
-    t, fixture, () => "Received", { localDelivery: true },
+    t, fixture, (n) => n ? "Next answer" : "Received", { localDelivery: true },
   );
   const event = fixture.event("one", "owners-chat", "live request");
   event.hosted_delivery = {
@@ -1537,11 +1537,43 @@ test("hosted background reaches Pi's request but never a reopened session", { ti
   await finished("one");
   assert.match(JSON.stringify(requests[0].messages), /transient-history/);
   assert.match(JSON.stringify(requests[0].messages), /transient-fact/);
-  submit("two", "owners-chat", "next request");
+  const next = fixture.event("two", "owners-chat", "next request");
+  const earlier = event.hosted_delivery.conversation.history[0];
+  next.hosted_delivery = {
+    ...event.hosted_delivery, event_id: next.id,
+    conversation: {
+      ...event.hosted_delivery.conversation, trigger_id: next.id, live_ids: [next.id], facts: [],
+      history: [
+        { ...earlier, id: "one", direction: "inbound", speaker: fixture.peers["owners-chat"], text: "live request" },
+        { ...earlier, id: "sms-1", text: "Received" },
+        { ...earlier, id: "different", text: "live request" },
+      ],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(next);
+  await runtime.dispatchConversation(next);
   await finished("two");
   assert.equal(requests.length, 2);
-  assert.match(JSON.stringify(requests[1].messages), /live request/);
-  assert.doesNotMatch(JSON.stringify(requests[1].messages), /transient-/);
+  const resumed = JSON.stringify(requests[1].messages);
+  assert.equal(resumed.split("live request").length - 1, 2);
+  assert.equal(resumed.split("Received").length - 1, 1);
+  assert.match(resumed, /different/);
+  assert.doesNotMatch(resumed, /transient-/);
+  const changed = fixture.event("three", "owners-chat", "narrower access");
+  changed.hosted_delivery = {
+    ...next.hosted_delivery, event_id: changed.id,
+    conversation: {
+      ...next.hosted_delivery.conversation, trigger_id: changed.id, live_ids: [changed.id],
+      scope_revision: "new", history: [],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(changed);
+  await runtime.dispatchConversation(changed);
+  await finished("three");
+  assert.doesNotMatch(JSON.stringify(requests[2].messages), /live request|next request|Received/);
+  submit("four", "owners-chat", "ordinary request");
+  await finished("four");
+  assert.doesNotMatch(JSON.stringify(requests[3].messages), /narrower access|live request|next request/);
   const root = join(workspace, "..");
   const files = readdirSync(root, { recursive: true }).filter(name => /\.(jsonl|sqlite)(-wal)?$/.test(name));
   assert(files.some(name => name.endsWith(".jsonl")));
