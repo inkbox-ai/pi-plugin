@@ -1127,3 +1127,149 @@ test(
     }
   },
 );
+
+
+test("queued input reauthorizes fresh context after a restart", { timeout: 5000 }, async (t) => {
+  try {
+    import.meta.resolve("@inkbox/sdk/conversation");
+  } catch (error) {
+    if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return t.skip("Conversation SDK unavailable");
+    throw error;
+  }
+  const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+  const config = { home, localDelivery: true };
+  const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
+  const replies = [];
+  const event = sms("1");
+  const reads = [];
+  const deps = {
+    identity: {
+      ...identity,
+      async refreshHostedConversation(ref) {
+        reads.push(ref);
+        const fresh = structuredClone(event);
+        fresh.hosted_delivery.conversation.facts = ["recovered"];
+        return fresh;
+      },
+    },
+    client: {},
+    async turn(_, route, file, signal, permissions, options) {
+      assert.match(options.background, /recovered/);
+      assert.doesNotMatch(options.background, /temporary/);
+      await writeFile(file, route.text);
+      return "Fine.";
+    },
+    async reply(route) { replies.push(route.message); },
+  };
+  let runtime = createGatewayRuntime(config, deps, { paused: true });
+  try {
+    event.hosted_delivery = {
+      version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
+      conversation: {
+        version: 1, mode: "persistent", activation_id: "active", organization_id: "organization",
+        identity_id: identity.id, execution_id: "execution", scope_revision: "revision",
+        channel: "sms", conversation_id: "thread-a", trigger_id: event.id, live_ids: ["1"],
+        history: [], facts: ["temporary"], memories: [], recent: [], truncated: false,
+      },
+    };
+    assert.equal(await runtime.dispatchConversation(event), "pending");
+    await runtime.close();
+    runtime = createGatewayRuntime(config, deps);
+    while (runtime.eventState(event.id) !== "done")
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(replies, ["1"]);
+    assert.deepEqual(reads, [{ activationId: "active", eventId: event.id }]);
+  } finally {
+    await runtime.close();
+    if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a queued conversation outlasts the ordinary retry budget and settles with current authority", { timeout: 6000 }, async (t) => {
+  try {
+    import.meta.resolve("@inkbox/sdk/conversation");
+  } catch (error) {
+    if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return t.skip("Conversation SDK unavailable");
+    throw error;
+  }
+  const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+  const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
+  const replies = [], turns = [], diagnostics = [];
+  let event, reads = 0;
+  const runtime = createGatewayRuntime({ home, localDelivery: true }, {
+    identity: {
+      ...identity,
+      async refreshHostedConversation() {
+        reads++;
+        if (event.id === "evt-1" && reads > 5) return event;
+        throw Object.assign(new Error("private data"), {
+          statusCode: event.id === "evt-3" ? 410 : reads === 1 ? 404 : 503,
+        });
+      },
+    },
+    client: {},
+    logger: { error: (...args) => diagnostics.push(args) },
+    async turn(_, route, file) {
+      turns.push(route.message);
+      await writeFile(file, route.text);
+      return "Fine.";
+    },
+    async reply(route) { replies.push(route.message); },
+  });
+  async function admit(id) {
+    event = sms(id);
+    event.hosted_delivery = {
+      version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
+      conversation: {
+        version: 1, mode: "persistent", activation_id: "active", organization_id: "organization",
+        identity_id: identity.id, execution_id: "execution", scope_revision: "revision",
+        channel: "sms", conversation_id: "thread-a", trigger_id: event.id, live_ids: [id],
+        history: [], facts: [], memories: [], recent: [], truncated: false,
+      },
+    };
+    assert.equal(await runtime.dispatchConversation(event), "pending");
+  }
+  async function waitFor(check) {
+    while (!check()) await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  try {
+    await admit("1");
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await waitFor(() => diagnostics.length >= attempt);
+      assert.equal(runtime.outcome(event.id), "pending");
+      assert.deepEqual(turns, []);
+      clock += 301_000;
+      runtime.start();
+    }
+    await waitFor(() => runtime.outcome(event.id) === "completed");
+    await admit("2");
+    await waitFor(() => diagnostics.length === 6);
+    clock += 3_600_000;
+    runtime.start();
+    const failed = { state: "failed", code: "native_dispatch_failed" };
+    await waitFor(() => runtime.eventState(event.id) === "failed");
+    assert.deepEqual(runtime.outcome(event.id), failed);
+    await admit("3");
+    await waitFor(() => runtime.eventState(event.id) === "failed");
+    assert.deepEqual(runtime.outcome(event.id), failed);
+    assert.deepEqual(turns, ["1"]);
+    assert.deepEqual(replies, ["1"]);
+    assert.match(JSON.stringify(diagnostics), /conversation-unsupported/);
+    assert.match(JSON.stringify(diagnostics), /conversation-transient/);
+    assert.match(JSON.stringify(diagnostics), /conversation-revoked/);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private data/);
+  } finally {
+    Date.now = now;
+    await runtime.close();
+    if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});

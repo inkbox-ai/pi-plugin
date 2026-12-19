@@ -1,3 +1,5 @@
+import { sessionSources } from "./session-sources.js";
+import { persistentConversation } from "./conversation.js";
 import { identityStatus } from "./identity-status.js";
 import { journalDirectory } from "./journal.js";
 import {
@@ -9,6 +11,7 @@ import { createContactResolver, describeSender } from "./contacts.js";
 import { stripMarkdown } from "./prompts.js";
 import { DatabaseSync } from "node:sqlite";
 import {
+  existsSync,
   mkdirSync,
   chmodSync,
   copyFileSync,
@@ -134,6 +137,12 @@ export function createGatewayRuntime(
       CREATE TABLE IF NOT EXISTS sessions (
         thread TEXT PRIMARY KEY, revision TEXT NOT NULL, actor TEXT, sequence INTEGER
       );
+      CREATE TABLE IF NOT EXISTS conversation_sources (
+        thread TEXT NOT NULL, job TEXT NOT NULL, direction TEXT NOT NULL, source TEXT,
+        content TEXT NOT NULL, entry TEXT NOT NULL, fingerprint TEXT NOT NULL, revision TEXT,
+        PRIMARY KEY(job,direction)
+      );
+      CREATE INDEX IF NOT EXISTS conversation_source ON conversation_sources(thread,source,direction);
       CREATE TABLE IF NOT EXISTS placed_calls(call TEXT PRIMARY KEY, thread TEXT NOT NULL, payload TEXT NOT NULL, placed INTEGER NOT NULL);
       DELETE FROM placed_calls WHERE placed < unixepoch() - 604800;
       CREATE TABLE IF NOT EXISTS dispatches(event TEXT PRIMARY KEY, job TEXT, quarantined INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL)`);
@@ -217,7 +226,9 @@ export function createGatewayRuntime(
   }
 
   // The job is the work this event's outcome follows; none when it needs no turn.
-  function admit(event) {
+  function admit(event, conversation) {
+    if (event.hosted_delivery && "conversation" in event.hosted_delivery && !conversation)
+      throw new Error("Hosted conversation requires verified dispatch.");
     if (closed) throw new Error("Gateway closed.");
     if (typeof event?.id !== "string" || !event.id || event.id.length > 256)
       throw new Error("Missing event identifier.");
@@ -268,6 +279,11 @@ export function createGatewayRuntime(
         ? externalRoute(event, config.allowedSenders)
         : parseRoute(event, identity, config.allowedSenders, config);
     if (!route) return { result: "ignored" };
+    if (conversation) {
+      route.memories = [];
+      route.requiresBackground = true;
+      route.backgroundRef = conversation.reference;
+    }
     // The report of a call this agent placed belongs to whoever asked for it.
     if (route.channel === "call" && route.callOutbound) {
       const placed = db
@@ -278,6 +294,10 @@ export function createGatewayRuntime(
         route.person = route.requester.person ?? null;
         route.thread = placed.thread;
       }
+    }
+    if (conversation) {
+      // Never use an address-book match to cross a hosted conversation boundary.
+      route.thread = digest("conversation", conversation.session_key, route.conversationThread);
     }
     // Distinct subscriptions can deliver a single source message under different event IDs.
     let id = digest(
@@ -429,13 +449,22 @@ export function createGatewayRuntime(
     if (PENDING_STATES.includes(row.state)) return "pending";
     if (["done", "ignored", "canceled"].includes(row.state)) return "completed";
     if (row.state === "failed") {
-      const code = modelFailureCode(row.category);
+      const code = row.category?.startsWith("conversation-")
+        ? "native_dispatch_failed"
+        : modelFailureCode(row.category);
       return code ? { state: "failed", code } : "failed";
     }
     return "uncertain";
   }
 
-  function dispatch(event) {
+  async function dispatchConversation(event) {
+    if (!config.localDelivery) throw new Error("Expected a hosted delivery.");
+    event = structuredClone(event);
+    const conversation = await persistentConversation(event, identity.id, config.contactMemories);
+    return dispatch(event, conversation);
+  }
+
+  function dispatch(event, conversation) {
     const known = outcome(event.id);
     if (known !== "absent") return known;
     db.prepare(
@@ -445,7 +474,7 @@ export function createGatewayRuntime(
     if (db.prepare("SELECT count(*) n FROM dispatches").get().n >= 20000)
       throw new Error("Delivery receipt capacity reached.");
     transaction(() => {
-      const { job } = admit(event);
+      const { job } = admit(event, conversation);
       db.prepare(
         "INSERT INTO dispatches(event,job,received) VALUES(?,?,unixepoch())",
       ).run(event.id, job ?? null);
@@ -485,6 +514,7 @@ export function createGatewayRuntime(
     if (job.command === "/clear" || job.command === "/new") {
       delivery.clear(job);
       permissions.clear(job.thread);
+      db.prepare("DELETE FROM conversation_sources WHERE thread=?").run(job.thread);
       db.prepare("DELETE FROM sessions WHERE thread=?").run(job.thread);
       return (
         "Conversation cleared. Your next message starts a new session." +
@@ -706,7 +736,8 @@ export function createGatewayRuntime(
     }
     let answer = job.answer;
     if (job.state === "queued") {
-      const session = getSession.get(job.thread);
+      let session = getSession.get(job.thread);
+      if (route.requiresBackground && session && !existsSync(pathFor(session.revision))) session = undefined;
       if (
         (session?.sequence != null &&
           job.sequence != null &&
@@ -738,13 +769,13 @@ export function createGatewayRuntime(
       if (route.group && route.person) {
         route.person = null;
         route.memories = [];
-        route.thread = route.conversationThread;
+        if (!route.requiresBackground) route.thread = route.conversationThread;
         db.prepare(
           "UPDATE jobs SET thread=?, actor=?, payload=? WHERE id=?",
         ).run(route.thread, route.sender, JSON.stringify(route), job.id);
         return;
       }
-      const contact = await describeSender(route, resolveContact);
+      const contact = route.requiresBackground ? null : await describeSender(route, resolveContact);
       if (signal.aborted) return;
       // The address book can know a sender the event did not name. Their
       // messages and commands belong to that person's one session.
@@ -775,7 +806,7 @@ export function createGatewayRuntime(
         if (session && !getSession.get(job.thread))
           rmSync(pathFor(session.revision), { force: true });
       } else {
-        route.contact = contact;
+        if (route.requiresBackground === undefined) route.contact = contact;
         if (route.group) route.memories = [];
         if (route.channel === "call") {
           if (!route.replyVia) {
@@ -787,6 +818,7 @@ export function createGatewayRuntime(
           // their answer to the follow-up will arrive in.
           const target = route.replyVia;
           if (
+            !route.requiresBackground &&
             target?.followUp &&
             target.conversation &&
             !route.person &&
@@ -798,6 +830,73 @@ export function createGatewayRuntime(
               "UPDATE jobs SET thread=?, payload=? WHERE id=? AND state='queued'",
             ).run(route.thread, JSON.stringify(route), job.id);
             return;
+          }
+        }
+        let background;
+        const sources = route.requiresBackground && turn === runPiTurn
+          ? await sessionSources(db, job, session && pathFor(session.revision))
+          : undefined;
+        if (signal.aborted || closed) return;
+        if (route.requiresBackground) {
+          try {
+            if (!config.localDelivery || !route.backgroundRef)
+              throw new Error("Conversation source unavailable.");
+            const sdk = "@inkbox/sdk/conversation";
+            const { refreshConversation } = await import(sdk);
+            const fresh = await refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, {
+              reference: route.backgroundRef,
+            });
+            const current = await persistentConversation(fresh, identity.id, config.contactMemories, sources);
+            if (signal.aborted || closed) return;
+            const thread = digest("conversation", current.session_key, route.conversationThread);
+            if (thread !== job.thread) {
+              // Access changed while waiting. Acquire the new lane before opening a transcript.
+              route.thread = thread;
+              db.prepare("UPDATE jobs SET thread=?,payload=? WHERE id=? AND state='queued'")
+                .run(thread, JSON.stringify(route), job.id);
+              return;
+            }
+            background = current.context;
+          } catch (error) {
+            if (signal.aborted || closed) return;
+            // No native work has started. Keep the reference, never the
+            // projection, and do not send a refusal on stale authority.
+            const kind = ["invalid", "revoked", "unsupported"].includes(error?.kind)
+              ? error.kind : "transient";
+            const deadline = route.refreshDeadline ?? Date.now() + 60 * 60_000;
+            const attempt = (route.refreshAttempts ?? 0) + 1;
+            const retryable =
+              kind !== "revoked" &&
+              (route.channel === "a2a" || (kind !== "invalid" && Date.now() < deadline));
+            transaction(() => {
+              recordFailure(job.id, attempt, "conversation-" + kind);
+              if (retryable) {
+                const delay = RETRIES[Math.min(attempt - 1, RETRIES.length - 1)];
+                // Preserve the separate retry budget for launching Pi.
+                db.prepare(
+                  "UPDATE jobs SET due=?,payload=? WHERE id=? AND state='queued'",
+                ).run(
+                  Date.now() + delay,
+                  JSON.stringify({
+                    ...JSON.parse(job.payload),
+                    refreshDeadline: deadline,
+                    refreshAttempts: attempt,
+                  }),
+                  job.id,
+                );
+              } else if (route.channel === "a2a") {
+                saveAnswer.run(FAILED_TASK, job.payload, job.id);
+              } else {
+                mark.run("failed", job.id);
+              }
+            });
+            return;
+          }
+          if (signal.aborted || closed) return;
+          if (route.refreshAttempts) {
+            db.prepare("DELETE FROM diagnostics WHERE job=? AND category LIKE 'conversation-%'").run(job.id);
+            delete route.refreshAttempts;
+            delete route.refreshDeadline;
           }
         }
         const notes = delivery.unread(job);
@@ -823,13 +922,14 @@ export function createGatewayRuntime(
           file,
           signal,
           permissionFor(job, route, signal),
-          { placedCall: (callId) => recordCall(callId, route) },
+          { placedCall: (callId) => recordCall(callId, route), background },
         );
         if (signal.aborted) return;
         if (route.channel === "a2a") parseA2AOutcome(answer);
         flush(file);
         flush(dir);
         transaction(() => {
+          sources?.commit(file, route, answer);
           delivery.seen(notes);
           delete route.deliveryContext;
           delete route.contact;
@@ -898,6 +998,9 @@ export function createGatewayRuntime(
         db.prepare(
           "INSERT OR REPLACE INTO outbound(channel,message,job) VALUES(?,?,?)",
         ).run(destination.channel, result.id, job.id);
+        if (route.requiresBackground)
+          db.prepare("UPDATE conversation_sources SET source=? WHERE job=? AND direction='outbound'")
+            .run(digest(result.id), job.id);
         delivery.bind(job.id, destination.channel, result.id);
         state =
           db
@@ -1077,7 +1180,8 @@ export function createGatewayRuntime(
       schedule();
     },
     acceptVerified,
-    dispatch,
+    dispatch: (event) => dispatch(event),
+    dispatchConversation,
     outcome,
     quarantine(eventId) {
       if (outcome(eventId) === "pending")

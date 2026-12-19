@@ -8,6 +8,7 @@ import {
   mkdirSync,
   writeFileSync,
   readFileSync,
+  readdirSync,
   rmSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -1498,3 +1499,83 @@ test(
     );
   },
 );
+
+test("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
+  try {
+    import.meta.resolve("@inkbox/sdk/conversation");
+  } catch (error) {
+    if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return t.skip("Conversation SDK unavailable");
+    throw error;
+  }
+  const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
+  t.after(() => {
+    if (prior === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = prior;
+  });
+  const fixture = smsFixture();
+  const { runtime, requests, finished, workspace, submit } = await session(
+    t, fixture, (n) => n ? "Next answer" : "Received", { localDelivery: true },
+  );
+  const event = fixture.event("one", "owners-chat", "live request");
+  event.hosted_delivery = {
+    version: 1, activation_id: "activation", event_id: event.id, starts_agent: true,
+    conversation: {
+      version: 1, mode: "persistent", organization_id: "organization",
+      identity_id: fixture.identity.id, activation_id: "activation", execution_id: "execution",
+      scope_revision: "scope", channel: "sms", conversation_id: "owners-chat",
+      trigger_id: event.id, live_ids: ["one"], truncated: false,
+      history: [{ id: "prior", revision: "1", at: "2026-01-02T12:00:00Z",
+        speaker: "Pat", direction: "outbound", text: "transient-history" }],
+      facts: ["transient-fact"], memories: [], recent: [],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+  await assert.rejects(runtime.dispatchConversation({ ...event, id: "other" }));
+  assert.equal(await runtime.dispatchConversation(event), "pending");
+  assert.equal(await runtime.dispatchConversation(event), "pending");
+  await finished("one");
+  assert.match(JSON.stringify(requests[0].messages), /transient-history/);
+  assert.match(JSON.stringify(requests[0].messages), /transient-fact/);
+  const next = fixture.event("two", "owners-chat", "next request");
+  const earlier = event.hosted_delivery.conversation.history[0];
+  next.hosted_delivery = {
+    ...event.hosted_delivery, event_id: next.id,
+    conversation: {
+      ...event.hosted_delivery.conversation, trigger_id: next.id, live_ids: [next.id], facts: [],
+      history: [
+        { ...earlier, id: "one", direction: "inbound", speaker: fixture.peers["owners-chat"], text: "live request" },
+        { ...earlier, id: "sms-1", text: "Received" },
+        { ...earlier, id: "different", text: "live request" },
+      ],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(next);
+  await runtime.dispatchConversation(next);
+  await finished("two");
+  assert.equal(requests.length, 2);
+  const resumed = JSON.stringify(requests[1].messages);
+  assert.equal(resumed.split("live request").length - 1, 2);
+  assert.equal(resumed.split("Received").length - 1, 1);
+  assert.match(resumed, /different/);
+  assert.doesNotMatch(resumed, /transient-/);
+  const changed = fixture.event("three", "owners-chat", "narrower access");
+  changed.hosted_delivery = {
+    ...next.hosted_delivery, event_id: changed.id,
+    conversation: {
+      ...next.hosted_delivery.conversation, trigger_id: changed.id, live_ids: [changed.id],
+      scope_revision: "new", history: [],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(changed);
+  await runtime.dispatchConversation(changed);
+  await finished("three");
+  assert.doesNotMatch(JSON.stringify(requests[2].messages), /live request|next request|Received/);
+  submit("four", "owners-chat", "ordinary request");
+  await finished("four");
+  assert.doesNotMatch(JSON.stringify(requests[3].messages), /narrower access|live request|next request/);
+  const root = join(workspace, "..");
+  const files = readdirSync(root, { recursive: true }).filter(name => /\.(jsonl|sqlite)(-wal)?$/.test(name));
+  assert(files.some(name => name.endsWith(".jsonl")));
+  for (const file of files) assert(!readFileSync(join(root, file)).includes("transient-"));
+});
