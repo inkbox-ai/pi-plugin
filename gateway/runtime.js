@@ -437,7 +437,9 @@ export function createGatewayRuntime(
     if (PENDING_STATES.includes(row.state)) return "pending";
     if (["done", "ignored", "canceled"].includes(row.state)) return "completed";
     if (row.state === "failed") {
-      const code = modelFailureCode(row.category);
+      const code = row.category?.startsWith("conversation-")
+        ? "native_dispatch_failed"
+        : modelFailureCode(row.category);
       return code ? { state: "failed", code } : "failed";
     }
     return "uncertain";
@@ -817,15 +819,56 @@ export function createGatewayRuntime(
         }
         let background;
         if (route.requiresBackground) {
-          if (!config.localDelivery || !route.backgroundRef)
-            throw new Error("Conversation source unavailable.");
-          const sdk = "@inkbox/sdk/conversation";
-          const { refreshConversation } = await import(sdk);
-          const fresh = await refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, {
-            reference: route.backgroundRef,
-          });
-          background = (await persistentConversation(fresh, identity.id, config.contactMemories)).context;
+          try {
+            if (!config.localDelivery || !route.backgroundRef)
+              throw new Error("Conversation source unavailable.");
+            const sdk = "@inkbox/sdk/conversation";
+            const { refreshConversation } = await import(sdk);
+            const fresh = await refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, {
+              reference: route.backgroundRef,
+            });
+            background = (await persistentConversation(fresh, identity.id, config.contactMemories)).context;
+          } catch (error) {
+            if (signal.aborted || closed) return;
+            // No native work has started. Keep the reference, never the
+            // projection, and do not send a refusal on stale authority.
+            const kind = ["invalid", "revoked", "unsupported"].includes(error?.kind)
+              ? error.kind : "transient";
+            const deadline = route.refreshDeadline ?? Date.now() + 60 * 60_000;
+            const attempt = (route.refreshAttempts ?? 0) + 1;
+            const retryable =
+              kind !== "revoked" &&
+              (route.channel === "a2a" || (kind !== "invalid" && Date.now() < deadline));
+            transaction(() => {
+              recordFailure(job.id, attempt, "conversation-" + kind);
+              if (retryable) {
+                const delay = RETRIES[Math.min(attempt - 1, RETRIES.length - 1)];
+                // Preserve the separate retry budget for launching Pi.
+                db.prepare(
+                  "UPDATE jobs SET due=?,payload=? WHERE id=? AND state='queued'",
+                ).run(
+                  Date.now() + delay,
+                  JSON.stringify({
+                    ...JSON.parse(job.payload),
+                    refreshDeadline: deadline,
+                    refreshAttempts: attempt,
+                  }),
+                  job.id,
+                );
+              } else if (route.channel === "a2a") {
+                saveAnswer.run(FAILED_TASK, job.payload, job.id);
+              } else {
+                mark.run("failed", job.id);
+              }
+            });
+            return;
+          }
           if (signal.aborted || closed) return;
+          if (route.refreshAttempts) {
+            db.prepare("DELETE FROM diagnostics WHERE job=? AND category LIKE 'conversation-%'").run(job.id);
+            delete route.refreshAttempts;
+            delete route.refreshDeadline;
+          }
         }
         const notes = delivery.unread(job);
         route.deliveryContext = describeDelivery(notes);
