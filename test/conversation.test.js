@@ -1,20 +1,7 @@
+import { conversationTest } from "./fixtures/conversation.js";
 import test from "node:test";
 import { runIsolated } from "../gateway/conversation.js";
 import assert from "node:assert/strict";
-
-// Conversation delivery requires the optional SDK entry point.
-const sdk = "@inkbox/sdk/conversation";
-const conversationTest = await import(sdk).then(
-  () => test,
-  (error) => {
-    if (
-      error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED" ||
-      /Missing ".\/conversation" specifier/.test(error.message)
-    )
-      return test.skip;
-    throw error;
-  },
-);
 
 const binding = {
   activation_id: "active",

@@ -1,3 +1,4 @@
+import { conversationTest } from "./fixtures/conversation.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -1500,13 +1501,7 @@ test(
   },
 );
 
-test("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
-  try {
-    import.meta.resolve("@inkbox/sdk/conversation");
-  } catch (error) {
-    if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return t.skip("Conversation SDK unavailable");
-    throw error;
-  }
+conversationTest("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
   const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
   process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
   t.after(() => {
@@ -1579,3 +1574,47 @@ test("hosted background reaches Pi's request but never a reopened session", { ti
   assert(files.some(name => name.endsWith(".jsonl")));
   for (const file of files) assert(!readFileSync(join(root, file)).includes("transient-"));
 });
+
+for (const channel of ["slack", "a2a"]) {
+  conversationTest(`hosted ${channel} echoes match archive IDs and canonical speakers`, { timeout: 60000 }, async (t) => {
+    const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
+    t.after(() => {
+      if (prior === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+      else process.env.INKBOX_HOSTED_ACTIVATION_ID = prior;
+    });
+    const fixture = channel === "slack" ? slackFixture() : a2aFixture();
+    const { runtime, requests, finished } = await session(t, fixture, () => "Fine.", {
+      localDelivery: true, slackEnabled: true,
+    });
+    for (const id of ["first", "second"]) {
+      const event = fixture.event(id, "owners-chat", id + "-input");
+      if (channel === "a2a") {
+        event.data.caller.organization_id = "caller-org";
+        event.data.sender = event.data.caller;
+        event.data.state = "working";
+      }
+      event.hosted_delivery = {
+        version: 1, activation_id: "activation", event_id: id, starts_agent: true,
+        conversation: {
+          version: 1, mode: "persistent", organization_id: "organization",
+          identity_id: fixture.identity.id, activation_id: "activation", execution_id: id,
+          scope_revision: "scope", channel, conversation_id: event.data.task_id ?? event.data.conversation_id,
+          trigger_id: id, live_ids: ["archived-" + id], truncated: false,
+          history: id === "first" ? [] : ["archived-first", "different"].map((source) => ({
+            id: source, revision: "1", at: "2026-01-02T12:00:00Z", direction: "inbound",
+            speaker: channel === "slack" ? "UOWNER" : "Caller", text: "first-input",
+          })),
+          facts: [], memories: [], recent: [],
+        },
+      };
+      fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+      await runtime.dispatchConversation(event);
+      await finished(id);
+    }
+    const resumed = JSON.stringify(requests[1].messages);
+    assert.equal(resumed.split("first-input").length - 1, 2);
+    assert.match(resumed, /different/);
+    assert.doesNotMatch(resumed, /archived-first/);
+  });
+}

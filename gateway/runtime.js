@@ -133,6 +133,7 @@ export function createGatewayRuntime(
       DELETE FROM notices WHERE received < unixepoch() - 2592000;
       CREATE INDEX IF NOT EXISTS runnable ON jobs(state, due);
       CREATE INDEX IF NOT EXISTS job_thread ON jobs(thread, state);
+      CREATE TABLE IF NOT EXISTS slack_engagement(thread TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS slack_session_generations(thread TEXT PRIMARY KEY, generation INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (
         thread TEXT PRIMARY KEY, revision TEXT NOT NULL, actor TEXT, sequence INTEGER
@@ -336,10 +337,14 @@ export function createGatewayRuntime(
     }
     if (
       route.status === "existing-thread" &&
+      // A Slack thread can span several authorized Pi sessions. Plain
+      // sessions from earlier versions are keyed by the transport thread.
+      !getSession.get(route.conversationThread) &&
       !getSession.get(route.thread) &&
-      !db
-        .prepare(`SELECT 1 FROM jobs WHERE thread=? AND state IN ${PENDING}`)
-        .get(route.thread)
+      !db.prepare("SELECT 1 FROM slack_engagement WHERE thread=?").get(route.conversationThread) &&
+      !db.prepare(`SELECT 1 FROM jobs WHERE state IN ${PENDING} AND
+          (thread=? OR json_extract(payload,'$.conversationThread')=?)`)
+        .get(route.thread, route.conversationThread)
     )
       return { result: "ignored" };
     // While an approval question is open, the asker's next message answers
@@ -857,6 +862,8 @@ export function createGatewayRuntime(
               return;
             }
             background = current.context;
+            if (route.channel === "slack" || route.channel === "a2a")
+              route.historySource = fresh.hosted_delivery.conversation.live_ids[0];
           } catch (error) {
             if (signal.aborted || closed) return;
             // No native work has started. Keep the reference, never the
@@ -867,7 +874,7 @@ export function createGatewayRuntime(
             const attempt = (route.refreshAttempts ?? 0) + 1;
             const retryable =
               kind !== "revoked" &&
-              (route.channel === "a2a" || (kind !== "invalid" && Date.now() < deadline));
+              Date.now() < deadline && (route.channel === "a2a" || kind !== "invalid");
             transaction(() => {
               recordFailure(job.id, attempt, "conversation-" + kind);
               if (retryable) {
@@ -885,7 +892,8 @@ export function createGatewayRuntime(
                   job.id,
                 );
               } else if (route.channel === "a2a") {
-                saveAnswer.run(FAILED_TASK, job.payload, job.id);
+                // A newer caller message can race even a successful task GET.
+                saveAnswer.run(FAILED_TASK, JSON.stringify({ ...JSON.parse(job.payload), guardFailure: true }), job.id);
               } else {
                 mark.run("failed", job.id);
               }
@@ -930,6 +938,8 @@ export function createGatewayRuntime(
         flush(dir);
         transaction(() => {
           sources?.commit(file, route, answer);
+          if (route.channel === "slack" && !route.companion && route.group)
+            db.prepare("INSERT OR IGNORE INTO slack_engagement(thread) VALUES(?)").run(route.conversationThread);
           delivery.seen(notes);
           delete route.deliveryContext;
           delete route.contact;

@@ -53,9 +53,14 @@ export async function sessionSources(db, job, previous) {
         (thread,job,direction,source,content,entry,fingerprint) VALUES(?,?,?,?,?,?,?)`);
       const input = entries.findLast(([, message]) => message.role === "user");
       const output = entries.findLast(([, message]) => message.role === "assistant");
-      if (input && input[1].text === frameInbound(route))
-        record.run(job.thread, job.id, "inbound", digest(route.message),
-          digest(route.sender, route.caption || route.text), input[0], input[1].fingerprint);
+      if (input && input[1].text === frameInbound(route)) {
+        // The archive uses stored UUIDs and canonical speaker labels. Keep
+        // protocol IDs for routing and the original frame for native proof.
+        const speaker = route.channel === "slack" ? route.actor
+          : route.channel === "a2a" ? "Caller" : route.sender;
+        record.run(job.thread, job.id, "inbound", digest(route.historySource ?? route.message),
+          digest(speaker, route.caption || route.text), input[0], input[1].fingerprint);
+      }
       if (output && output[1].text.trim() === answer)
         record.run(job.thread, job.id, "outbound", null, digest(answer), output[0], output[1].fingerprint);
     },

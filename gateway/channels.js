@@ -899,7 +899,14 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
         throw Object.assign(error, { beforeSend: true });
       }
       if (!current) return { skipped: true };
-      return identity.a2aReply(route.conversation, parseA2AOutcome(text));
+      const outcome = parseA2AOutcome(text);
+      if (route.guardFailure) {
+        // Older SDKs silently discard the server-side precondition.
+        if (typeof identity.refreshHostedConversation !== "function" || outcome.intent !== "fail")
+          return { skipped: true };
+        outcome.expectedCallerMessageId = route.message;
+      }
+      return identity.a2aReply(route.conversation, outcome);
     }
     default:
       throw new Error("Unknown reply channel.");
