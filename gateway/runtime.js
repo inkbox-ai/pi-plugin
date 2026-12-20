@@ -965,11 +965,16 @@ export function createGatewayRuntime(
     }
     let result;
     if (answer.trim() && answer.trim() !== "[SILENT]") {
-      // No idempotency key is available for task completion. A crash after
-      // this point must not automatically repeat that terminal transition.
-      if (route.channel === "a2a")
+      // The task GET is safe to repeat. Journal the non-idempotent
+      // transition only when the sender is ready to submit it.
+      let sending = false;
+      const beforeTaskSend = () => {
         db.prepare("UPDATE jobs SET state='sending' WHERE id=?").run(job.id);
+        sending = true;
+      };
       try {
+        // Custom senders may submit as soon as they are invoked.
+        if (route.channel === "a2a" && reply !== sendReply) beforeTaskSend();
         result = await reply(
           destination,
           boundedReply(
@@ -982,14 +987,10 @@ export function createGatewayRuntime(
           job.id,
           client,
           identity,
+          beforeTaskSend,
         );
       } catch (error) {
-        if (route.channel !== "a2a") throw error;
-        // Nothing was submitted yet, so this delivery can be tried again.
-        if (error?.beforeSend) {
-          db.prepare("UPDATE jobs SET state='reply' WHERE id=?").run(job.id);
-          throw error;
-        }
+        if (!sending) throw error;
         db.prepare("UPDATE jobs SET state='uncertain' WHERE id=?").run(job.id);
         recordFailure(
           job.id,

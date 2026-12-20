@@ -803,7 +803,7 @@ export async function beforeTurn(
   return prepareCompanion(route, client, identity, hasSession);
 }
 
-export async function sendReply(route, text, idempotencyKey, client, identity) {
+export async function sendReply(route, text, idempotencyKey, client, identity, beforeTaskSend) {
   // A call follow-up starts on the line the call used, not from a message.
   if (route.followUp) {
     if (
@@ -891,14 +891,7 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
       return action;
     }
     case "a2a": {
-      let current;
-      try {
-        current = await taskSource(route, identity);
-      } catch (error) {
-        // Reading the task changes nothing, so this delivery can be retried.
-        throw Object.assign(error, { beforeSend: true });
-      }
-      if (!current) return { skipped: true };
+      if (!(await taskSource(route, identity))) return { skipped: true };
       const outcome = parseA2AOutcome(text);
       if (route.guardFailure) {
         // Older SDKs silently discard the server-side precondition.
@@ -906,6 +899,7 @@ export async function sendReply(route, text, idempotencyKey, client, identity) {
           return { skipped: true };
         outcome.expectedCallerMessageId = route.message;
       }
+      beforeTaskSend?.();
       return identity.a2aReply(route.conversation, outcome);
     }
     default:

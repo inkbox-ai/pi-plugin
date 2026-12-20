@@ -1333,6 +1333,16 @@ conversationTest("expired task refresh fails only the current caller turn and re
   let clock = now();
   Date.now = () => clock;
   t.after(() => { Date.now = now; });
+  const states = [];
+  const { a2aTask, a2aReply } = fixture.identity;
+  fixture.identity.a2aTask = async (...args) => {
+    states.push(["lookup", runtime.eventState("old")]);
+    return a2aTask(...args);
+  };
+  fixture.identity.a2aReply = async (...args) => {
+    states.push(["submit", runtime.eventState("old")]);
+    return a2aReply(...args);
+  };
   let reads = 0;
   function message(id) {
     const event = fixture.event(id, "task", id);
@@ -1352,6 +1362,7 @@ conversationTest("expired task refresh fails only the current caller turn and re
   await until(() => fixture.replies.length === 1);
   assert.equal(fixture.replies[0].intent, "fail");
   assert.equal(fixture.replies[0].expectedCallerMessageId, "old");
+  assert.deepEqual(states.slice(-2), [["lookup", "reply"], ["submit", "sending"]]);
   assert.equal(turns.length, 0);
   const next = message("new");
   fixture.identity.refreshHostedConversation = async () => next;
