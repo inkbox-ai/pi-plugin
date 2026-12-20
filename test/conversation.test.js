@@ -142,7 +142,7 @@ conversationTest(
   },
 );
 
-conversationTest("incoming tasks allow only triggering task reads and worker replies", async () => {
+function taskFixture() {
   const event = fixture();
   event.event_type = "a2a.task.message";
   Object.assign(event.hosted_delivery.conversation, {
@@ -158,6 +158,11 @@ conversationTest("incoming tasks allow only triggering task reads and worker rep
     context_id: "context",
     caller: { identity_id: "caller", organization_id: "caller-org" },
   });
+  return event;
+}
+
+conversationTest("incoming tasks allow only triggering task reads and worker replies", async () => {
+  const event = taskFixture();
   await runIsolated(event, {
     ...binding,
     async broker(_id, operation) {
@@ -168,7 +173,8 @@ conversationTest("incoming tasks allow only triggering task reads and worker rep
       const args = { task_id: "task", state: "working", text: "Checking" };
       await assert.rejects(invoke("x", "task_reply", { ...args, task_id: "sibling" }));
       await assert.rejects(invoke("x", "task_read", { task_id: "sibling" }));
-      await assert.rejects(invoke("x", "task_reply", { ...args, state: "caller" }));
+      assert.deepEqual(await invoke("state", "task_reply", { ...args, state: "caller" }),
+        { error: "invalid_arguments", reason: "literal_error", field: "state" });
       await assert.rejects(invoke("x", "schedule", {}));
       assert.equal(await invoke("a", "task_reply", args), "task_reply");
     },
@@ -396,5 +402,74 @@ conversationTest("calls require the matching reply tool to offer the channel", a
       },
     });
     assert.deepEqual(seen, offered === "none" ? [] : [offered]);
+  }
+});
+
+conversationTest("task pages and corrected replies keep the original task binding", async () => {
+  const cursor = "task:4:100";
+  const invalid = { error: "invalid_arguments", reason: "string_too_long", field: "text" };
+  const busy = { error: "temporarily_unavailable", retryable: true };
+  const results = [invalid, busy, { status: "sent" }];
+  const calls = [];
+  await runIsolated(taskFixture(), {
+    ...binding,
+    async broker(id, name, args) {
+      if (name === "mcp") return { tools: [{ name: "task_read" }, { name: "task_reply" }] };
+      calls.push({ id, name, args });
+      if (name === "task_read") return args.cursor ? { text: "earlier" } : { next_cursor: cursor };
+      return results.shift();
+    },
+    async run_turn(_, invoke) {
+      const target = { task_id: "task" };
+      const first = await invoke("first", "task_read", target);
+      assert.deepEqual(await invoke("older", "task_read", { ...target, cursor: first.next_cursor }),
+        { text: "earlier" });
+      for (const cursor of [" ", "x".repeat(129), null])
+        await assert.rejects(invoke("bad", "task_read", { ...target, cursor }));
+      const reply = { ...target, state: "completed", text: "Done" };
+      for (const [reason, patch] of [
+        ["missing", {}], ["string_type", { text: null }], ["string_too_short", { text: "" }],
+        ["string_pattern_mismatch", { text: " " }],
+      ]) {
+        assert.deepEqual(await invoke(reason, "task_reply", { ...target, state: "completed", ...patch }),
+          { error: "invalid_arguments", reason, field: "text" });
+        await assert.rejects(invoke(reason, "task_reply", reply));
+      }
+      const sent = invoke("long", "task_reply", { ...reply, text: "x".repeat(8001) });
+      await assert.rejects(invoke("concurrent", "task_reply", reply));
+      assert.deepEqual(await sent, invalid);
+      await assert.rejects(invoke("long", "task_reply", reply));
+      assert.deepEqual(await invoke("shorter", "task_reply", reply), busy);
+      assert.deepEqual(await invoke("retry", "task_reply", reply), { status: "sent" });
+      await assert.rejects(invoke("late", "task_reply", reply));
+    },
+  });
+  assert.equal(calls.length, 5);
+  assert.equal(new Set(calls.map(({ id }) => id)).size, 5);
+  assert.deepEqual(calls[1].args, { task_id: "task", cursor });
+});
+
+conversationTest("ambiguous broker outcomes keep the final reply reserved", async () => {
+  for (const result of [
+    { error: "invalid_arguments" },
+    { error: "invalid_arguments", reason: "missing", status: "sent" },
+    { error: "temporarily_unavailable", retryable: false },
+    { error: "temporarily_unavailable", retryable: true, receipt: "unknown" },
+    null,
+  ]) {
+    await runIsolated(taskFixture(), {
+      ...binding,
+      async broker(_, name) {
+        if (name === "mcp") return { tools: [{ name: "task_reply" }] };
+        if (!result) throw new Error("disconnected");
+        return result;
+      },
+      async run_turn(_, invoke) {
+        const reply = { task_id: "task", state: "failed", text: "Unable to continue" };
+        if (result) await invoke("first", "task_reply", reply);
+        else await assert.rejects(invoke("first", "task_reply", reply), /disconnected/);
+        await assert.rejects(invoke("second", "task_reply", reply));
+      },
+    });
   }
 });

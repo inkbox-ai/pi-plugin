@@ -130,6 +130,39 @@ function operationId(execution, call) {
     .toString("hex")
     .replace(/^(........)(....)(....)(....)/, "$1-$2-$3-$4-");
 }
+// Report correctable errors without echoing private arguments or reserving a final reply.
+function replyError(args) {
+  if (Object.keys(args).some((key) => !["task_id", "state", "text"].includes(key)))
+    return { error: "invalid_arguments", reason: "extra_forbidden" };
+  for (const field of ["state", "text"])
+    if (!(field in args)) return { error: "invalid_arguments", reason: "missing", field };
+  if (typeof args.state !== "string" || !["working", "input_required", "completed", "failed"].includes(args.state))
+    return { error: "invalid_arguments", reason: "literal_error", field: "state" };
+  if (typeof args.text !== "string")
+    return { error: "invalid_arguments", reason: "string_type", field: "text" };
+  if (!args.text)
+    return { error: "invalid_arguments", reason: "string_too_short", field: "text" };
+  // Match Python str.strip(), including the four ASCII information separators.
+  if (!/[^\p{White_Space}\u001c-\u001f]/u.test(args.text))
+    return { error: "invalid_arguments", reason: "string_pattern_mismatch", field: "text" };
+  return undefined;
+}
+
+// Only explicit pre-effect broker refusals permit another final reply.
+function unstartedReply(result) {
+  if (!object(result)) return false;
+  if (result.error === "invalid_arguments")
+    return (
+      Object.keys(result).every((key) => ["error", "reason", "field"].includes(key)) &&
+      typeof result.reason === "string" && !!result.reason.trim() &&
+      !("field" in result && (typeof result.field !== "string" || !result.field.trim()))
+    );
+  return (
+    Object.keys(result).length === 2 &&
+    result.error === "temporarily_unavailable" && result.retryable === true
+  );
+}
+
 /** Called by the authenticated host with one fresh, non-recording turn and no ambient tools. */
 export async function runIsolated(envelope, binding) {
   envelope = structuredClone(envelope);
@@ -164,9 +197,11 @@ export async function runIsolated(envelope, binding) {
   const taskId = data.task_id;
   const calls = new Set();
   let active = true;
+  let finalReserved = false;
   const invoke = async (callId, name, args) => {
     requireValid(
       active &&
+        !finalReserved &&
         typeof callId === "string" &&
         callId.trim() &&
         !calls.has(callId) &&
@@ -178,13 +213,18 @@ export async function runIsolated(envelope, binding) {
       args = { name, arguments: args };
       name = "mcp";
     } else if (task) {
-      fields(args, name === "task_read" ? ["task_id"] : ["task_id", "state", "text"]);
-      requireValid(args.task_id === taskId);
-      if (name === "task_reply")
-        requireValid(
-          ["working", "input_required", "completed", "failed"].includes(args.state) &&
-            typeof args.text === "string",
-        );
+      requireValid(object(args) && args.task_id === taskId);
+      if (name === "task_read") {
+        fields(args, ["task_id", "cursor"]);
+        if ("cursor" in args)
+          requireValid(typeof args.cursor === "string" && args.cursor.trim() && [...args.cursor].length <= 128);
+      } else {
+        const error = replyError(args);
+        if (error) {
+          calls.add(callId);
+          return error;
+        }
+      }
     } else if (name === "private_reply") {
       fields(args, ["source_message_id", "channel", "text"]);
       requireValid(
@@ -230,8 +270,11 @@ export async function runIsolated(envelope, binding) {
         );
     }
     calls.add(callId);
-    if (name === "task_reply" && args.state !== "working") active = false;
-    return broker(operationId(execution_id, "tool:" + callId), name, args);
+    const final = name === "task_reply" && args.state !== "working";
+    if (final) finalReserved = true;
+    const result = await broker(operationId(execution_id, "tool:" + callId), name, args);
+    if (final && unstartedReply(result)) finalReserved = false;
+    return result;
   };
   try {
     await run_turn(
