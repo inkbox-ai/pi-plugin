@@ -1501,7 +1501,7 @@ test(
   },
 );
 
-conversationTest("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
+function hostedSms(t) {
   const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
   process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
   t.after(() => {
@@ -1509,9 +1509,6 @@ conversationTest("hosted background reaches Pi's request but never a reopened se
     else process.env.INKBOX_HOSTED_ACTIVATION_ID = prior;
   });
   const fixture = smsFixture();
-  const { runtime, requests, finished, workspace, submit } = await session(
-    t, fixture, (n) => n ? "Next answer" : "Received", { localDelivery: true },
-  );
   const event = fixture.event("one", "owners-chat", "live request");
   event.hosted_delivery = {
     version: 1, activation_id: "activation", event_id: event.id, starts_agent: true,
@@ -1525,6 +1522,44 @@ conversationTest("hosted background reaches Pi's request but never a reopened se
       facts: ["transient-fact"], memories: [], recent: [],
     },
   };
+  return { fixture, event };
+}
+
+conversationTest("each Pi request refreshes hosted context after tool use", { timeout: 60000 }, async (t) => {
+  const { fixture, event } = hostedSms(t);
+  event.hosted_delivery.conversation.memories = ["erased-note"];
+  const { runtime, requests, finished } = await session(
+    t, fixture, (n) => {
+      if (n === 0) event.hosted_delivery.conversation.memories = [];
+      if (n === 1) fixture.identity.refreshHostedConversation = async () => { throw new Error("offline"); };
+      if (n === 2) {
+        event.hosted_delivery.conversation.scope_revision = "changed";
+        fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+      }
+      return n < 3 ? { name: "inkbox_whoami", args: {} } : "Received";
+    }, { localDelivery: true },
+  );
+  let reads = 0;
+  fixture.identity.refreshHostedConversation = async () => {
+    const fresh = structuredClone(event);
+    if (++reads === 1) fresh.hosted_delivery.conversation.memories = ["queued-note"];
+    return fresh;
+  };
+  await runtime.dispatchConversation(event);
+  await finished("one");
+  assert.equal(requests.length, 4);
+  assert.match(JSON.stringify(requests[0]), /erased-note/);
+  assert.doesNotMatch(JSON.stringify(requests), /queued-note/);
+  assert.match(JSON.stringify(requests[1]), /transient-history/);
+  assert.doesNotMatch(JSON.stringify(requests.slice(1)), /erased-note/);
+  assert.doesNotMatch(JSON.stringify(requests.slice(2)), /transient-/);
+});
+
+conversationTest("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
+  const { fixture, event } = hostedSms(t);
+  const { runtime, requests, finished, workspace, submit } = await session(
+    t, fixture, (n) => n ? "Next answer" : "Received", { localDelivery: true },
+  );
   fixture.identity.refreshHostedConversation = async () => structuredClone(event);
   await assert.rejects(runtime.dispatchConversation({ ...event, id: "other" }));
   assert.equal(await runtime.dispatchConversation(event), "pending");

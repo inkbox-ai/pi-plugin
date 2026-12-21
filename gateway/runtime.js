@@ -837,7 +837,7 @@ export function createGatewayRuntime(
             return;
           }
         }
-        let background;
+        let refreshBackground;
         const sources = route.requiresBackground && turn === runPiTurn
           ? await sessionSources(db, job, session && pathFor(session.revision))
           : undefined;
@@ -848,10 +848,11 @@ export function createGatewayRuntime(
               throw new Error("Conversation source unavailable.");
             const sdk = "@inkbox/sdk/conversation";
             const { refreshConversation } = await import(sdk);
-            const fresh = await refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, {
-              reference: route.backgroundRef,
-            });
-            const current = await persistentConversation(fresh, identity.id, config.contactMemories, sources);
+            const reference = route.backgroundRef;
+            const refresh = () => refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, { reference });
+            const prepare = (event) => persistentConversation(event, identity.id, config.contactMemories, sources);
+            const fresh = await refresh();
+            const current = await prepare(fresh);
             if (signal.aborted || closed) return;
             const thread = digest("conversation", current.session_key, route.conversationThread);
             if (thread !== job.thread) {
@@ -861,7 +862,14 @@ export function createGatewayRuntime(
                 .run(thread, JSON.stringify(route), job.id);
               return;
             }
-            background = current.context;
+            // A tool can run for long enough for access or contact data to change.
+            // Never put a snapshot in the child process's turn description.
+            const sessionKey = current.session_key;
+            refreshBackground = async () => {
+              if (signal.aborted || closed) return;
+              const latest = await prepare(await refresh());
+              if (!signal.aborted && !closed && latest.session_key === sessionKey) return latest.context;
+            };
             if (route.channel === "slack" || route.channel === "a2a")
               route.historySource = fresh.hosted_delivery.conversation.live_ids[0];
           } catch (error) {
@@ -930,7 +938,7 @@ export function createGatewayRuntime(
           file,
           signal,
           permissionFor(job, route, signal),
-          { placedCall: (callId) => recordCall(callId, route), background },
+          { placedCall: (callId) => recordCall(callId, route), refreshBackground },
         );
         if (signal.aborted) return;
         if (route.channel === "a2a") parseA2AOutcome(answer);

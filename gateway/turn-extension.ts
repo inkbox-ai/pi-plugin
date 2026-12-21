@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerInkbox } from "../extension/index.ts";
 import { isToolEnabled } from "../extension/selection.js";
 import { reminderGuidance } from "./prompts.js";
-import { PERMISSION_TITLE, permissionRequest } from "./pi-rpc.js";
+import { BACKGROUND_TITLE, PERMISSION_TITLE, permissionRequest } from "./pi-rpc.js";
 
 type Ui = {
   input(
@@ -36,21 +36,24 @@ export default function gatewayTurn(pi: ExtensionAPI) {
 
   const turn = JSON.parse(raw) as {
     context: string;
-    background?: string;
+    refreshBackground?: boolean;
     attended: boolean;
     autoAllowedTools: string[];
     profile: Parameters<typeof registerInkbox>[1] | null;
   };
-  const { background, ...reusable } = turn;
+  const { refreshBackground, ...reusable } = turn;
   saved[SAVED] = JSON.stringify(reusable);
   // Pi passes a request-local copy here. Neither the session nor compaction
   // sees the extra entry. The gateway uses a new process for each delivery.
-  if (background) {
-    pi.on("context", (event) => {
+  if (refreshBackground) {
+    pi.on("context", async (event, ctx) => {
       // Keep resumed exchanges in place and present any gaps beside this input.
       const live = event.messages.findLastIndex((message) => message.role === "user");
+      if (live < 0) return;
+      const background = await ctx.ui.input(BACKGROUND_TITLE, undefined, { signal: ctx.signal });
+      if (!background || ctx.signal?.aborted) return;
       const messages = event.messages.slice();
-      messages.splice(Math.max(0, live), 0, {
+      messages.splice(live, 0, {
         role: "custom", customType: "inkbox.background", content: background,
         display: false, timestamp: Date.now(),
       });

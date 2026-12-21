@@ -364,6 +364,28 @@ conversationTest(
   },
 );
 
+conversationTest("only the broker resolves an omitted non-call destination", async () => {
+  const seen = [];
+  const ambiguous = { error: "invalid_arguments", reason: "missing", field: "destination" };
+  const direct = { channel: "imessage", text: "ok" };
+  const explicit = { ...direct, destination: "+12025550123" };
+  await runIsolated(fixture(), {
+    ...binding,
+    async broker(_id, name, args) {
+      if (name === "mcp") return { tools: [{ name: "reply" }] };
+      seen.push(args);
+      return seen.length === 2 ? ambiguous : { status: "sent" };
+    },
+    async run_turn(_request, invoke) {
+      assert.deepEqual(await invoke("one", "reply", direct), { status: "sent" });
+      assert.deepEqual(await invoke("two", "reply", direct), ambiguous);
+      await assert.rejects(invoke("two", "reply", explicit));
+      assert.deepEqual(await invoke("three", "reply", explicit), { status: "sent" });
+    },
+  });
+  assert.deepEqual(seen, [direct, direct, explicit]);
+});
+
 conversationTest("calls require the matching reply tool to offer the channel", async () => {
   for (const offered of ["none", "reply", "private_reply"]) {
     const seen = [];
@@ -385,6 +407,7 @@ conversationTest("calls require the matching reply tool to offer the channel", a
       async run_turn(_request, invoke) {
         const direct = { channel: "call", destination: "example", text: "Check in" };
         const privateReply = { channel: "call", source_message_id: "live", text: "Check in" };
+        await assert.rejects(invoke("bad", "reply", { channel: "call", text: "hi" }));
         await assert.rejects(invoke("bad", "reply", { ...direct, subject: "extra" }));
         await assert.rejects(
           invoke("bad", "reply", { channel: "call", conversation_id: "room", text: "hi" }),
@@ -421,11 +444,19 @@ conversationTest("task pages and corrected replies keep the original task bindin
     },
     async run_turn(_, invoke) {
       const target = { task_id: "task" };
+      await assert.rejects(invoke("other", "task_read", { task_id: "other", cursor: null }));
+      for (const [reason, cursor] of [
+        ["string_type", null], ["string_too_short", ""],
+        ["string_pattern_mismatch", " "], ["string_too_long", "x".repeat(129)],
+      ]) {
+        const id = "cursor-" + reason;
+        assert.deepEqual(await invoke(id, "task_read", { ...target, cursor }),
+          { error: "invalid_arguments", reason, field: "cursor" });
+        await assert.rejects(invoke(id, "task_read", target));
+      }
       const first = await invoke("first", "task_read", target);
       assert.deepEqual(await invoke("older", "task_read", { ...target, cursor: first.next_cursor }),
         { text: "earlier" });
-      for (const cursor of [" ", "x".repeat(129), null])
-        await assert.rejects(invoke("bad", "task_read", { ...target, cursor }));
       const reply = { ...target, state: "completed", text: "Done" };
       for (const [reason, patch] of [
         ["missing", {}], ["string_type", { text: null }], ["string_too_short", { text: "" }],

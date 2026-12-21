@@ -1150,8 +1150,9 @@ conversationTest("queued input reauthorizes fresh context after a restart", { ti
     },
     client: {},
     async turn(_, route, file, signal, permissions, options) {
-      assert.match(options.background, /recovered/);
-      assert.doesNotMatch(options.background, /temporary/);
+      const background = await options.refreshBackground();
+      assert.match(background, /recovered/);
+      assert.doesNotMatch(background, /temporary/);
       await writeFile(file, route.text);
       return "Fine.";
     },
@@ -1174,7 +1175,7 @@ conversationTest("queued input reauthorizes fresh context after a restart", { ti
     while (runtime.eventState(event.id) !== "done")
       await new Promise((resolve) => setTimeout(resolve, 5));
     assert.deepEqual(replies, ["1"]);
-    assert.deepEqual(reads, [{ activationId: "active", eventId: event.id }]);
+    assert.deepEqual(reads, Array(2).fill({ activationId: "active", eventId: event.id }));
   } finally {
     await runtime.close();
     if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;

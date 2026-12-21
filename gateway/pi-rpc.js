@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+export const BACKGROUND_TITLE = "Inkbox conversation context";
 export const PERMISSION_TITLE = "Inkbox permission";
 const SUMMARY_LIMIT = 1200;
 
@@ -46,10 +47,10 @@ export function parsePermission(placeholder) {
 }
 
 /**
- * Drives one Pi turn over RPC. The only dialog forwarded out of the process is
- * this package's own permission question; any other dialog is cancelled.
+ * Drives one Pi turn over RPC. Handle context requests locally and forward
+ * only this package's permission questions to the conversation.
  */
-export function createTurnRpc(stdin, signal, askPermission) {
+export function createTurnRpc(stdin, signal, askPermission, refreshBackground) {
   const promptId = "inkbox-turn";
   let accepted = false;
   let settled = false;
@@ -60,6 +61,16 @@ export function createTurnRpc(stdin, signal, askPermission) {
   }
   async function handleDialog(event) {
     const response = { type: "extension_ui_response", id: event.id };
+    // The gateway extension uses a private RPC round trip, never a user prompt.
+    if (event.method === "input" && event.title === BACKGROUND_TITLE) {
+      try {
+        const value = await refreshBackground?.();
+        if (value) return send({ ...response, value });
+      } catch {
+        // A failed refresh leaves this request without background.
+      }
+      return send({ ...response, cancelled: true });
+    }
     if (
       event.method !== "input" ||
       event.title !== PERMISSION_TITLE ||
