@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: 0.7.54
-        version: 0.7.54
+        specifier: 0.7.63
+        version: 0.7.63
       zod:
         specifier: ^4.1.8
         version: 4.6.7
@@ -322,8 +322,8 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@inkbox/sdk@0.7.54':
-    resolution: {integrity: sha512-myYJtMFFy3Sr4EJt+VSK+qcN/Yet7naYKfiphBTR5/QGle1aK0zUQ8ztJf2f+7yuojA6/6gj7+wrq56Bg4gAVQ==}
+  '@inkbox/sdk@0.7.63':
+    resolution: {integrity: sha512-bYlRrqPyYXccqkWeqcTFCxhcVlYeJlLEZX225YzLNCEgw+XYGEdSLjDR3zB7DTU9GgZ3N+rjVhLszrk5rOWqhw==}
     engines: {node: '>=22'}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
@@ -593,6 +593,10 @@ packages:
     resolution: {integrity: sha512-YYNsSlXBjMk92SKnkwvB5LOVSa6OznlFUGcsvrFgNJbJCd0M1XKeFVRc8ZByeCqz32FivYNHJVooLmdqrmvp/Q==}
     engines: {node: '>= 4'}
 
+  ip-address@10.7.8:
+    resolution: {integrity: sha512-+8FnKCMojco38ZaIPeXH3tuGvPugGeu9qn3047/yst8m7wfd4B9H4rXTi9rD3hRTIQqYEj8EAea0MpBHR0m6Lg==}
+    engines: {node: '>= 12'}
+
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
@@ -708,6 +712,10 @@ packages:
       kerberos:
         optional: true
 
+  proxy-from-env@2.1.0:
+    resolution: {integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==}
+    engines: {node: '>=10'}
+
   pvtsutils@1.3.6:
     resolution: {integrity: sha512-PLgQXQ6H2FWCaeRak8vvk1GW462lMxB5s3Jm673N82zI4vqtVUPuZdffdZbPDFRoU8kAhItWFtPCWiPpp4/EDg==}
 
@@ -751,6 +759,14 @@ packages:
 
   signal-exit@3.0.7:
     resolution: {integrity: sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==}
+
+  smart-buffer@4.2.0:
+    resolution: {integrity: sha512-94hK0Hh8rPqQl2xXc3HsaBoOXKV20MToPkcXvwbISWLEs+64sBq5kFgn2kJDHb1Pry9yrP0dxrCI9RRci7RXKg==}
+    engines: {node: '>= 6.0.0', npm: '>= 3.0.0'}
+
+  socks@2.8.11:
+    resolution: {integrity: sha512-2H/uQ7+SNP0hK16RorTak0mWrFoqo4AnAVGSUl2dT07obgWdWt9grml+VDl1LklgUOPWM4Abo0u86Cvp8vFjYw==}
+    engines: {node: '>= 10.0.0', npm: '>= 3.0.0'}
 
   standardwebhooks@1.3.0:
     resolution: {integrity: sha512-5W9skHjqAm2dlA9wWvglTP+oX47JX4lFXVk1aJV7+TG1snvTR4QXaVgPscEzvOw9GRreeavMwbqEeL+MGhZHCg==}
@@ -1202,12 +1218,14 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@inkbox/sdk@0.7.54':
+  '@inkbox/sdk@0.7.63':
     dependencies:
       '@peculiar/x509': 2.2.0
       ajv: 8.20.0
       hash-wasm: 4.13.0
+      proxy-from-env: 2.1.0
       reflect-metadata: 0.2.2
+      socks: 2.8.11
       undici: 7.30.2
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
@@ -1559,6 +1577,8 @@ snapshots:
 
   ignore@7.0.8: {}
 
+  ip-address@10.7.8: {}
+
   isexe@2.0.0: {}
 
   jiti@2.7.0: {}
@@ -1652,6 +1672,8 @@ snapshots:
 
   proxy-agent-negotiate@1.1.0: {}
 
+  proxy-from-env@2.1.0: {}
+
   pvtsutils@1.3.6:
     dependencies:
       tslib: 2.9.1
@@ -1679,6 +1701,13 @@ snapshots:
   shebang-regex@3.0.0: {}
 
   signal-exit@3.0.7: {}
+
+  smart-buffer@4.2.0: {}
+
+  socks@2.8.11:
+    dependencies:
+      ip-address: 10.7.8
+      smart-buffer: 4.2.0
 
   standardwebhooks@1.3.0:
     dependencies:
