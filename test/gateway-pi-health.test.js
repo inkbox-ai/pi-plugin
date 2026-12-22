@@ -312,6 +312,7 @@ test("a messaging turn starts Pi with its tools, skills and one-time turn settin
   // Only the turn settings cross into Pi's environment.
   assert.deepEqual(seen.inkboxEnv, ["INKBOX_PI_TURN"]);
   assert.deepEqual(seen.turn, {
+    refreshBackground: false,
     context: systemContext(config, route),
     attended: true,
     autoAllowedTools: DEFAULT_AUTO_ALLOWED_TOOLS,

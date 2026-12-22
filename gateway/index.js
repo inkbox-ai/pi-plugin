@@ -225,8 +225,10 @@ export async function startGateway(config) {
       async dispatchVerified(id, event) {
         if (!event?.verified || event.provider !== "inkbox")
           throw new Error("Verified Inkbox admission is required.");
-        if (event.body?.id !== id)
+        if (event.body?.id !== id || event.eventType !== event.body.event_type)
           throw new Error("The delivery and its event disagree.");
+        if (event.body.hosted_delivery && "conversation" in event.body.hosted_delivery)
+          return runtime.dispatchConversation(event.body);
         return runtime.dispatch(event.body);
       },
       eventState: runtime.outcome,

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.46]
+
+- Handle delivery feedback and iMessage reactions in isolated turns bound to the original conversation.
+- Keep hosted conversation history separate from the live request and support scoped replies in isolated turns.
+
 ## [0.7.45]
 
 - Guide Pi to use durable schedules for reminders in Chat and incoming messages, including short delays. Refresh the time on each turn and account for tool availability and outbound restrictions.

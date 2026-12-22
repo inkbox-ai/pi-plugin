@@ -140,6 +140,7 @@ export function runPiTurn(
       config.yolo || (askPermission && !askPermission.unattended),
     );
     env.INKBOX_PI_TURN = JSON.stringify({
+      refreshBackground: Boolean(observe.refreshBackground),
       context: analysisOnly
         ? EXTERNAL_CONTEXT
         : systemContext(config, route) +
@@ -210,7 +211,7 @@ export function runPiTurn(
           if (--waiting === 0 && !lifetime.signal.aborted) runClock();
         }
       });
-    const rpc = createTurnRpc(child.stdin, lifetime.signal, ask);
+    const rpc = createTurnRpc(child.stdin, lifetime.signal, ask, observe.refreshBackground);
     runClock();
     signal.addEventListener("abort", stop, { once: true });
     if (signal.aborted) stop();

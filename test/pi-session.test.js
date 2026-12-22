@@ -1,3 +1,4 @@
+import { conversationTest } from "./fixtures/conversation.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -8,6 +9,7 @@ import {
   mkdirSync,
   writeFileSync,
   readFileSync,
+  readdirSync,
   rmSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -1498,3 +1500,156 @@ test(
     );
   },
 );
+
+function hostedSms(t) {
+  const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
+  t.after(() => {
+    if (prior === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = prior;
+  });
+  const fixture = smsFixture();
+  const event = fixture.event("one", "owners-chat", "live request");
+  event.hosted_delivery = {
+    version: 1, activation_id: "activation", event_id: event.id, starts_agent: true,
+    conversation: {
+      version: 1, mode: "persistent", organization_id: "organization",
+      identity_id: fixture.identity.id, activation_id: "activation", execution_id: "execution",
+      scope_revision: "scope", channel: "sms", conversation_id: "owners-chat",
+      trigger_id: event.id, live_ids: ["one"], truncated: false,
+      history: [{ id: "prior", revision: "1", at: "2026-01-02T12:00:00Z",
+        speaker: "Pat", direction: "outbound", text: "transient-history" }],
+      facts: ["transient-fact"], memories: [], recent: [],
+    },
+  };
+  return { fixture, event };
+}
+
+conversationTest("each Pi request refreshes hosted context after tool use", { timeout: 60000 }, async (t) => {
+  const { fixture, event } = hostedSms(t);
+  event.hosted_delivery.conversation.memories = ["erased-note"];
+  const { runtime, requests, finished } = await session(
+    t, fixture, (n) => {
+      if (n === 0) event.hosted_delivery.conversation.memories = [];
+      if (n === 1) fixture.identity.refreshHostedConversation = async () => { throw new Error("offline"); };
+      if (n === 2) {
+        event.hosted_delivery.conversation.scope_revision = "changed";
+        fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+      }
+      return n < 3 ? { name: "inkbox_whoami", args: {} } : "Received";
+    }, { localDelivery: true },
+  );
+  let reads = 0;
+  fixture.identity.refreshHostedConversation = async () => {
+    const fresh = structuredClone(event);
+    if (++reads === 1) fresh.hosted_delivery.conversation.memories = ["queued-note"];
+    return fresh;
+  };
+  await runtime.dispatchConversation(event);
+  await finished("one");
+  assert.equal(requests.length, 4);
+  assert.match(JSON.stringify(requests[0]), /erased-note/);
+  assert.doesNotMatch(JSON.stringify(requests), /queued-note/);
+  assert.match(JSON.stringify(requests[1]), /transient-history/);
+  assert.doesNotMatch(JSON.stringify(requests.slice(1)), /erased-note/);
+  assert.doesNotMatch(JSON.stringify(requests.slice(2)), /transient-/);
+});
+
+conversationTest("hosted background reaches Pi's request but never a reopened session", { timeout: 60000 }, async (t) => {
+  const { fixture, event } = hostedSms(t);
+  const { runtime, requests, finished, workspace, submit } = await session(
+    t, fixture, (n) => n ? "Next answer" : "Received", { localDelivery: true },
+  );
+  fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+  await assert.rejects(runtime.dispatchConversation({ ...event, id: "other" }));
+  assert.equal(await runtime.dispatchConversation(event), "pending");
+  assert.equal(await runtime.dispatchConversation(event), "pending");
+  await finished("one");
+  assert.match(JSON.stringify(requests[0].messages), /transient-history/);
+  assert.match(JSON.stringify(requests[0].messages), /transient-fact/);
+  const next = fixture.event("two", "owners-chat", "next request");
+  const earlier = event.hosted_delivery.conversation.history[0];
+  next.hosted_delivery = {
+    ...event.hosted_delivery, event_id: next.id,
+    conversation: {
+      ...event.hosted_delivery.conversation, trigger_id: next.id, live_ids: [next.id], facts: [],
+      history: [
+        { ...earlier, id: "one", direction: "inbound", speaker: fixture.peers["owners-chat"], text: "live request" },
+        { ...earlier, id: "sms-1", text: "Received" },
+        { ...earlier, id: "different", text: "live request" },
+      ],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(next);
+  await runtime.dispatchConversation(next);
+  await finished("two");
+  assert.equal(requests.length, 2);
+  const resumed = JSON.stringify(requests[1].messages);
+  assert.equal(resumed.split("live request").length - 1, 2);
+  assert.equal(resumed.split("Received").length - 1, 1);
+  assert.match(resumed, /different/);
+  assert.doesNotMatch(resumed, /transient-/);
+  const changed = fixture.event("three", "owners-chat", "narrower access");
+  changed.hosted_delivery = {
+    ...next.hosted_delivery, event_id: changed.id,
+    conversation: {
+      ...next.hosted_delivery.conversation, trigger_id: changed.id, live_ids: [changed.id],
+      scope_revision: "new", history: [],
+    },
+  };
+  fixture.identity.refreshHostedConversation = async () => structuredClone(changed);
+  await runtime.dispatchConversation(changed);
+  await finished("three");
+  assert.doesNotMatch(JSON.stringify(requests[2].messages), /live request|next request|Received/);
+  submit("four", "owners-chat", "ordinary request");
+  await finished("four");
+  assert.doesNotMatch(JSON.stringify(requests[3].messages), /narrower access|live request|next request/);
+  const root = join(workspace, "..");
+  const files = readdirSync(root, { recursive: true }).filter(name => /\.(jsonl|sqlite)(-wal)?$/.test(name));
+  assert(files.some(name => name.endsWith(".jsonl")));
+  for (const file of files) assert(!readFileSync(join(root, file)).includes("transient-"));
+});
+
+for (const channel of ["slack", "a2a"]) {
+  conversationTest(`hosted ${channel} echoes match archive IDs and canonical speakers`, { timeout: 60000 }, async (t) => {
+    const prior = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    process.env.INKBOX_HOSTED_ACTIVATION_ID = "activation";
+    t.after(() => {
+      if (prior === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+      else process.env.INKBOX_HOSTED_ACTIVATION_ID = prior;
+    });
+    const fixture = channel === "slack" ? slackFixture() : a2aFixture();
+    const { runtime, requests, finished } = await session(t, fixture, () => "Fine.", {
+      localDelivery: true, slackEnabled: true,
+    });
+    for (const id of ["first", "second"]) {
+      const event = fixture.event(id, "owners-chat", id + "-input");
+      if (channel === "a2a") {
+        event.data.caller.organization_id = "caller-org";
+        event.data.sender = event.data.caller;
+        event.data.state = "working";
+      }
+      event.hosted_delivery = {
+        version: 1, activation_id: "activation", event_id: id, starts_agent: true,
+        conversation: {
+          version: 1, mode: "persistent", organization_id: "organization",
+          identity_id: fixture.identity.id, activation_id: "activation", execution_id: id,
+          scope_revision: "scope", channel, conversation_id: event.data.task_id ?? event.data.conversation_id,
+          trigger_id: id, live_ids: ["archived-" + id], truncated: false,
+          history: id === "first" ? [] : ["archived-first", "different"].map((source) => ({
+            id: source, revision: "1", at: "2026-01-02T12:00:00Z", direction: "inbound",
+            speaker: channel === "slack" ? "UOWNER" : "Caller", text: "first-input",
+          })),
+          facts: [], memories: [], recent: [],
+        },
+      };
+      fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+      await runtime.dispatchConversation(event);
+      await finished(id);
+    }
+    const resumed = JSON.stringify(requests[1].messages);
+    assert.equal(resumed.split("first-input").length - 1, 2);
+    assert.match(resumed, /different/);
+    assert.doesNotMatch(resumed, /archived-first/);
+  });
+}

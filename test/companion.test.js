@@ -82,6 +82,12 @@ test("Companion snapshots, sponsorship, session isolation and send-time revocati
   };
   assert(await beforeTurn(route, client, id));
   assert.match(route.text, /Verified earlier conversation/);
+  const hosted = parseRoute(event, id, ["+12025550122"]);
+  hosted.requiresBackground = true;
+  assert(await beforeTurn(hosted, client, id));
+  assert.doesNotMatch(hosted.text, /Verified earlier conversation/);
+  assert.match(hosted.text, /hello/);
+  assert.deepEqual(hosted.companionReply, route.companionReply);
   await assert.rejects(
     sendReply(route, "hello", "key", client, id),
     /scope has changed/,

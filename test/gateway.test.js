@@ -1,3 +1,4 @@
+import { conversationTest } from "./fixtures/conversation.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -1127,3 +1128,261 @@ test(
     }
   },
 );
+
+
+conversationTest("queued input reauthorizes fresh context after a restart", { timeout: 5000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+  const config = { home, localDelivery: true };
+  const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
+  const replies = [];
+  const event = sms("1");
+  const reads = [];
+  const deps = {
+    identity: {
+      ...identity,
+      async refreshHostedConversation(ref) {
+        reads.push(ref);
+        const fresh = structuredClone(event);
+        fresh.hosted_delivery.conversation.facts = ["recovered"];
+        return fresh;
+      },
+    },
+    client: {},
+    async turn(_, route, file, signal, permissions, options) {
+      const background = await options.refreshBackground();
+      assert.match(background, /recovered/);
+      assert.doesNotMatch(background, /temporary/);
+      await writeFile(file, route.text);
+      return "Fine.";
+    },
+    async reply(route) { replies.push(route.message); },
+  };
+  let runtime = createGatewayRuntime(config, deps, { paused: true });
+  try {
+    event.hosted_delivery = {
+      version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
+      conversation: {
+        version: 1, mode: "persistent", activation_id: "active", organization_id: "organization",
+        identity_id: identity.id, execution_id: "execution", scope_revision: "revision",
+        channel: "sms", conversation_id: "thread-a", trigger_id: event.id, live_ids: ["1"],
+        history: [], facts: ["temporary"], memories: [], recent: [], truncated: false,
+      },
+    };
+    assert.equal(await runtime.dispatchConversation(event), "pending");
+    await runtime.close();
+    runtime = createGatewayRuntime(config, deps);
+    while (runtime.eventState(event.id) !== "done")
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(replies, ["1"]);
+    assert.deepEqual(reads, Array(2).fill({ activationId: "active", eventId: event.id }));
+  } finally {
+    await runtime.close();
+    if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+conversationTest("a queued conversation outlasts the ordinary retry budget and settles with current authority", { timeout: 6000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+  const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
+  const replies = [], turns = [], diagnostics = [];
+  let event, reads = 0;
+  const runtime = createGatewayRuntime({ home, localDelivery: true }, {
+    identity: {
+      ...identity,
+      async refreshHostedConversation() {
+        reads++;
+        if (event.id === "evt-1" && reads > 5) return event;
+        throw Object.assign(new Error("private data"), {
+          statusCode: event.id === "evt-3" ? 410 : reads === 1 ? 404 : 503,
+        });
+      },
+    },
+    client: {},
+    logger: { error: (...args) => diagnostics.push(args) },
+    async turn(_, route, file) {
+      turns.push(route.message);
+      await writeFile(file, route.text);
+      return "Fine.";
+    },
+    async reply(route) { replies.push(route.message); },
+  });
+  async function admit(id) {
+    event = sms(id);
+    event.hosted_delivery = {
+      version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
+      conversation: {
+        version: 1, mode: "persistent", activation_id: "active", organization_id: "organization",
+        identity_id: identity.id, execution_id: "execution", scope_revision: "revision",
+        channel: "sms", conversation_id: "thread-a", trigger_id: event.id, live_ids: [id],
+        history: [], facts: [], memories: [], recent: [], truncated: false,
+      },
+    };
+    assert.equal(await runtime.dispatchConversation(event), "pending");
+  }
+  async function waitFor(check) {
+    while (!check()) await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  try {
+    await admit("1");
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await waitFor(() => diagnostics.length >= attempt);
+      assert.equal(runtime.outcome(event.id), "pending");
+      assert.deepEqual(turns, []);
+      clock += 301_000;
+      runtime.start();
+    }
+    await waitFor(() => runtime.outcome(event.id) === "completed");
+    await admit("2");
+    await waitFor(() => diagnostics.length === 6);
+    clock += 3_600_000;
+    runtime.start();
+    const failed = { state: "failed", code: "native_dispatch_failed" };
+    await waitFor(() => runtime.eventState(event.id) === "failed");
+    assert.deepEqual(runtime.outcome(event.id), failed);
+    await admit("3");
+    await waitFor(() => runtime.eventState(event.id) === "failed");
+    assert.deepEqual(runtime.outcome(event.id), failed);
+    assert.deepEqual(turns, ["1"]);
+    assert.deepEqual(replies, ["1"]);
+    assert.match(JSON.stringify(diagnostics), /conversation-unsupported/);
+    assert.match(JSON.stringify(diagnostics), /conversation-transient/);
+    assert.match(JSON.stringify(diagnostics), /conversation-revoked/);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private data/);
+  } finally {
+    Date.now = now;
+    await runtime.close();
+    if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+function hostedEvent(event, agent, channel, source, scope = "initial") {
+  event.hosted_delivery = {
+    version: 1, activation_id: "active", event_id: event.id, starts_agent: true,
+    conversation: {
+      version: 1, mode: "persistent", activation_id: "active", organization_id: "organization",
+      identity_id: agent.id, execution_id: "execution", scope_revision: scope,
+      channel, conversation_id: event.data.task_id ?? event.data.conversation_id,
+      trigger_id: event.id, live_ids: [source], history: [], facts: [], memories: [], recent: [], truncated: false,
+    },
+  };
+  return event;
+}
+
+async function withHostedGateway(t, fixture) {
+  const home = await mkdtemp(join(tmpdir(), "inkbox-pi-"));
+  const previous = process.env.INKBOX_HOSTED_ACTIVATION_ID;
+  process.env.INKBOX_HOSTED_ACTIVATION_ID = "active";
+  const turns = [];
+  const runtime = createGatewayRuntime({ home, localDelivery: true, slackEnabled: true }, {
+    ...fixture,
+    logger: { error() {} },
+    async turn(_, route, file) {
+      turns.push({ route, prior: await readFile(file, "utf8").catch(() => "") });
+      await writeFile(file, route.text);
+      return "Fine.";
+    },
+  });
+  t.after(async () => {
+    await runtime.close();
+    if (previous === undefined) delete process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    else process.env.INKBOX_HOSTED_ACTIVATION_ID = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+  return { runtime, turns };
+}
+
+async function until(check) {
+  while (!check()) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+conversationTest("Slack engagement survives hydration and scope changes without sharing transcripts", { timeout: 8000 }, async (t) => {
+  const { slackFixture } = await import("./fixtures/peers.js");
+  const fixture = slackFixture();
+  const { runtime, turns } = await withHostedGateway(t, fixture);
+  const root = fixture.event("root", "owners-chat", "first", null, { message_kinds: ["mention"] });
+  root.event_type = "slack.mention_received";
+  assert.equal(runtime.dispatch(root), "pending");
+  await until(() => runtime.outcome(root.id) === "completed");
+  for (const id of ["hydrated", "changed", "other"]) {
+    const event = fixture.event(id, id === "other" ? "other-chat" : "owners-chat", id, "root", {
+      message_kinds: ["thread_reply"],
+    });
+    hostedEvent(event, fixture.identity, "slack", event.data.message_id, id);
+    fixture.identity.refreshHostedConversation = async () => structuredClone(event);
+    assert.equal(await runtime.dispatchConversation(event), id === "other" ? "completed" : "pending");
+    await until(() => runtime.outcome(id) === "completed");
+  }
+  assert.deepEqual(turns.map(({ prior }) => prior), ["", "", ""]);
+  assert.deepEqual(turns.slice(1).map(({ route }) => route.historySource), ["archived-hydrated", "archived-changed"]);
+  assert.equal(fixture.replies.length, 3);
+});
+
+conversationTest("expired task refresh fails only the current caller turn and releases the lane", { timeout: 8000 }, async (t) => {
+  const { a2aFixture } = await import("./fixtures/peers.js");
+  const fixture = a2aFixture();
+  const { runtime, turns } = await withHostedGateway(t, fixture);
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
+  t.after(() => { Date.now = now; });
+  const states = [];
+  const { a2aTask, a2aReply } = fixture.identity;
+  fixture.identity.a2aTask = async (...args) => {
+    states.push(["lookup", runtime.eventState("old")]);
+    return a2aTask(...args);
+  };
+  fixture.identity.a2aReply = async (...args) => {
+    states.push(["submit", runtime.eventState("old")]);
+    return a2aReply(...args);
+  };
+  let reads = 0;
+  function message(id) {
+    const event = fixture.event(id, "task", id);
+    event.data.caller.organization_id = "caller-org";
+    event.data.sender = event.data.caller;
+    event.data.state = "working";
+    return hostedEvent(event, fixture.identity, "a2a", "row-" + id);
+  }
+  fixture.identity.refreshHostedConversation = async () => {
+    reads++;
+    throw Object.assign(new Error("expired"), { statusCode: 404 });
+  };
+  await runtime.dispatchConversation(message("old"));
+  await until(() => reads === 1);
+  clock += 3_601_000;
+  runtime.start();
+  await until(() => fixture.replies.length === 1);
+  assert.equal(fixture.replies[0].intent, "fail");
+  assert.equal(fixture.replies[0].expectedCallerMessageId, "old");
+  assert.deepEqual(states.slice(-2), [["lookup", "reply"], ["submit", "sending"]]);
+  assert.equal(turns.length, 0);
+  const next = message("new");
+  fixture.identity.refreshHostedConversation = async () => next;
+  await runtime.dispatchConversation(next);
+  await until(() => fixture.replies.length === 2);
+  assert.equal(turns[0].route.historySource, "row-new");
+  assert.equal(fixture.replies[1].intent, "complete");
+});
+
+test("a superseded task cannot send a delayed refresh failure", async () => {
+  const { a2aFixture } = await import("./fixtures/peers.js");
+  const fixture = a2aFixture();
+  const route = parseRoute(fixture.event("old", "task", "first"), fixture.identity);
+  fixture.event("new", "task", "second");
+  fixture.identity.refreshHostedConversation = async () => {};
+  const failure = JSON.stringify({ intent: "fail", text: "Unable to continue" });
+  assert.deepEqual(
+    await sendReply({ ...route, guardFailure: true }, failure, "request", fixture.client, fixture.identity),
+    { skipped: true },
+  );
+  assert.deepEqual(fixture.replies, []);
+});

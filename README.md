@@ -214,6 +214,14 @@ A hosting platform that delivers events, manages webhook subscriptions and provi
 - `createChatHost({ ...config, models, instructions })` runs chat turns in one long-lived `pi --mode rpc` process: `start({ run_id, session_id, prompt, model, options: { tool_policy } })`, `poll(runId, after)`, `respond(runId, requestId, { decision })`, `cancel(runId)`, `release(runId)`, `activity()` and `close()`. Runs are taken one at a time, each resuming the session kept for its `session_id`. Tools that would ask are approved through `poll` requests unless `tool_policy` is `yolo`.
 - With `INKBOX_HOSTED_MODE=1`, `inkbox-pi doctor` and `inkbox_doctor` report the platform's recent runtime report from `INKBOX_DIAGNOSTICS_FILE` instead of local webhook settings; `hostedDiagnostics()` returns the same checks.
 
+## Hosted conversation context
+
+On compatible hosted installations, Pi can use recent conversation history and contact notes as read-only background for the current turn. The incoming message remains a separate request. These turns use a session specific to the conversation and its access scope. The plugin does not import the background into your saved chat. If you disable contact memories, those memories are omitted.
+
+An isolated turn can use only the tools available for that delivery. For an incoming agent task, it can read that task and send a worker reply. It cannot start a new task.
+
+Conversation deliveries require an Inkbox SDK with the `@inkbox/sdk/conversation` entry point. Existing deliveries without conversation context continue to work with the current dependency.
+
 ## Releases
 
 The initial package version matches the published Inkbox SDK, **0.7.42**. The exact SDK dependency is pinned; subsequent plugin fixes can take their own patch versions. SDK dependency updates are proposed separately and checked against Pi before release.
