@@ -2,6 +2,7 @@
 
 ## [0.7.46]
 
+- Handle delivery feedback and iMessage reactions in isolated turns bound to the original conversation.
 - Keep hosted conversation history separate from the live request and support scoped replies in isolated turns.
 
 ## [0.7.45]

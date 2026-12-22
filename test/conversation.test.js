@@ -90,6 +90,55 @@ test("only matching hosted scope may start a turn", async () => {
   assert.equal(called, false);
 });
 
+for (const [event_type, channel] of [
+  ["imessage.delivered", "imessage"],
+  ["imessage.delivery_failed", "imessage"],
+  ["imessage.reaction_received", "imessage"],
+  ["message.bounced", "email"],
+  ["message.failed", "email"],
+  ["text.delivery_failed", "sms"],
+  ["slack.message_send_failed", "slack"],
+  ["whatsapp.delivery_failed", "whatsapp"],
+]) {
+  conversationTest(`isolated ${event_type} is bound to the original message`, async () => {
+    const envelope = fixture();
+    const feedback = { message_id: "live", conversation_id: "thread" };
+    if (event_type === "imessage.reaction_received") {
+      Object.assign(feedback, { reaction_id: "reaction", reactor: "Alex", reaction: "like" });
+    }
+    Object.assign(envelope, { event_type, data: { feedback } });
+    Object.assign(envelope.hosted_delivery.conversation, { channel, live_ids: ["live"] });
+    let catalogs = 0;
+    let turns = 0;
+    const options = {
+      ...binding,
+      async broker() {
+        catalogs++;
+        return { tools: [{ name: "history" }, { name: "task_reply" }] };
+      },
+      async run_turn(request) {
+        turns++;
+        assert.deepEqual(request.live, { id: envelope.id, event_type, data: envelope.data });
+        assert.deepEqual(request.tools, ["history"]);
+      },
+    };
+    await runIsolated(envelope, options);
+    for (const patch of [
+      { live_ids: ["other"] },
+      { conversation_id: "other" },
+      { channel: "call" },
+      { mode: "persistent" },
+      { scope_revision: "other" },
+    ]) {
+      const mismatched = structuredClone(envelope);
+      Object.assign(mismatched.hosted_delivery.conversation, patch);
+      await assert.rejects(runIsolated(mismatched, options));
+    }
+    assert.equal(catalogs, 1);
+    assert.equal(turns, 1);
+  });
+}
+
 conversationTest(
   "one live input, read-only history, selected tools",
   async () => {

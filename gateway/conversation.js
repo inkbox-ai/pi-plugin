@@ -13,6 +13,16 @@ function object(value) {
 function fields(args, names) {
   requireValid(object(args) && Object.keys(args).every((key) => names.includes(key)));
 }
+const feedbackEvents = new Set([
+  "imessage.delivered",
+  "imessage.delivery_failed",
+  "imessage.reaction_received",
+  "message.bounced",
+  "message.failed",
+  "text.delivery_failed",
+  "slack.message_send_failed",
+  "whatsapp.delivery_failed",
+]);
 const channels = new Map([
   ["message.received", "email"],
   ["text.received", "sms"],
@@ -28,8 +38,8 @@ const channels = new Map([
   ["call.ended", "call"],
 ]);
 // Load on demand so ordinary deliveries also work with earlier SDK versions.
+const sdk = "@inkbox/sdk/conversation";
 async function prepare(event, identity, activation, isolated, includeMemories = true, sources) {
-  const sdk = "@inkbox/sdk/conversation";
   const { validateConversation, prepareConversation, conversationReference } = await import(sdk);
   const delivery = event.hosted_delivery;
   const b = validateConversation(delivery.conversation);
@@ -176,6 +186,11 @@ function unstartedReply(result) {
 
 /** Called by the authenticated host with one fresh, non-recording turn and no ambient tools. */
 export async function runIsolated(envelope, binding) {
+  if (feedbackEvents.has(envelope.event_type)) {
+    // The SDK verifies the original message and conversation before tool discovery.
+    const { runIsolatedConversation } = await import(sdk);
+    return runIsolatedConversation(envelope, binding);
+  }
   envelope = structuredClone(envelope);
   const { id, event_type, data } = envelope;
   const { session_key, context, task } = await prepare(
