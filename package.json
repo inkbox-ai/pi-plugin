@@ -48,7 +48,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@inkbox/sdk": "0.7.54",
+    "@inkbox/sdk": "0.7.59",
     "zod": "^4.1.8"
   },
   "peerDependencies": {
