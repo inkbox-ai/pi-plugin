@@ -441,7 +441,7 @@ test(
 
 // The Inkbox API as a turn's tools reach it. Every request must carry the
 // gateway's key.
-function inkboxApi({ notes = [] } = {}) {
+function inkboxApi({ notes = [], emailThread } = {}) {
   const account = {
     ...identity,
     email_address: "agent@example.test",
@@ -468,7 +468,16 @@ function inkboxApi({ notes = [] } = {}) {
       emails.push({ ...body, key: req.headers["idempotency-key"] });
       return [
         200,
-        { id: "sent-" + emails.length, direction: "outbound", status: "sent" },
+        {
+          id: "sent-" + emails.length,
+          direction: "outbound",
+          status: "sent",
+          mailbox_id: account.mailbox.id,
+          thread_id: emailThread,
+          message_id: "<outgoing@example.test>",
+          to_addresses: body.recipients.to,
+          cc_addresses: body.recipients.cc,
+        },
       ];
     }
     return [
@@ -1067,6 +1076,40 @@ const sendEmail = {
     bodyText: "The release passed.",
   },
 };
+
+test(
+  "a successful in-thread send tool call replaces the automatic email reply",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = emailFixture();
+    const tool = {
+      ...sendEmail,
+      args: {
+        ...sendEmail.args,
+        to: [fixture.peers["owners-chat"]],
+        inReplyToMessageId: "<work@example.test>",
+      },
+    };
+    const { accept, api, replies, finished, runtime } = await session(
+      t, fixture, (n) => (n === 0 ? tool : tool.args.bodyText),
+      { outbound: { approval: "auto" } },
+      { emailThread: "owners-chat" },
+    );
+    const event = fixture.event("work", "owners-chat", "Send the release status.");
+    event.data.message.message_id = tool.args.inReplyToMessageId;
+    assert.equal(accept(event), "accepted");
+    await finished("work");
+    assert.equal(api.emails.length, 1);
+    assert.deepEqual(replies, []);
+    // Later delivery callbacks still belong to this job.
+    assert.equal(accept({
+      id: "delivery",
+      event_type: "message.bounced",
+      data: { message: { id: "sent-1", direction: "outbound", mailbox_id: "mailbox" } },
+    }), "accepted");
+    assert.equal(runtime.eventState("work"), "failed");
+  },
+);
 
 for (const [answer, approved] of [
   ["yes", true],

@@ -229,7 +229,7 @@ test("a resumed session runs in the configured project directory", async (t) => 
   await turn();
   assert.equal(await readFile(session, "utf8"), "not a session\n");
 });
-test("a phone call the turn places is reported to the gateway by its call ID", async (t) => {
+test("only successful call and email tools report their receipts to the gateway", async (t) => {
   const ended = (toolName, result, isError = false) => ({
     type: "tool_execution_end",
     toolCallId: "c",
@@ -246,12 +246,16 @@ test("a phone call the turn places is reported to the gateway by its call ID", a
           ended("inkbox_place_call", { details: { callId: "failed" } }, true),
           ended("inkbox_send_sms", { details: { callId: "not-a-call" } }),
           ended("inkbox_place_call", { details: {} }),
+          ended("inkbox_send_email", { details: { sentEmail: { id: "sent" } } }),
+          ended("inkbox_send_email", { details: { sentEmail: { id: "failed" } } }, true),
+          ended("inkbox_send_email", { details: {} }),
+          ended("inkbox_send_sms", { details: { sentEmail: { id: "sms" } } }),
           assistant("stop", "placed"),
         ]) +
         ", settled]",
     ),
   );
-  const placed = [];
+  const placed = [], emails = [];
   assert.equal(
     await runPiTurn(
       fixture,
@@ -259,11 +263,15 @@ test("a phone call the turn places is reported to the gateway by its call ID", a
       join(fixture.projectDirectory, "session.jsonl"),
       new AbortController().signal,
       attended,
-      { placedCall: (callId) => placed.push(callId) },
+      {
+        placedCall: (callId) => placed.push(callId),
+        sentEmail: (receipt) => emails.push(receipt.id),
+      },
     ),
     "placed",
   );
   assert.deepEqual(placed, ["call-9"]);
+  assert.deepEqual(emails, ["sent"]);
 });
 test("a messaging turn starts Pi with its tools, skills and one-time turn settings", async (t) => {
   const saved = process.env.INKBOX_API_KEY;

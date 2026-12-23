@@ -235,6 +235,13 @@ export function runPiTurn(
           event.message?.stopReason === "toolUse")
       )
         usedTool = true;
+      if (
+        event.type === "tool_execution_end" &&
+        event.toolName === "inkbox_send_email" &&
+        !event.isError &&
+        event.result?.details?.sentEmail
+      )
+        observe.sentEmail?.(event.result.details.sentEmail);
       const callId =
         event.type === "tool_execution_end" &&
         event.toolName === "inkbox_place_call" &&
