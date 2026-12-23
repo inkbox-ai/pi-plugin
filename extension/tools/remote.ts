@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { RemoteMcp } from "@inkbox/sdk/remote-mcp";
 import { z } from "zod";
 import { approveOutbound } from "../permissions.ts";
+import { scheduleRequester, scheduleResult } from "../schedule-requester.ts";
 import { isToolEnabled } from "../selection.js";
 import type { RegisteredTool, ToolContext, ToolDeps } from "./types.ts";
 
@@ -124,6 +125,7 @@ export function remoteTools(
   const enable = new Set(selection.enable);
   const disable = new Set(selection.disable);
   const excluded = new Set(deps.config.remoteToolsExclude ?? []);
+  const prepare = deps.scheduleEmail && scheduleRequester(deps.scheduleEmail);
   const active = new Set(
     localTools
       .filter((tool) => isToolEnabled(tool, enable, disable))
@@ -175,7 +177,7 @@ export function remoteTools(
     const tools = (await remote.refresh({ signal: ctx.abort })).filter((tool) =>
       allowed(tool.name),
     );
-    return { remote, tools };
+    return { identity, remote, tools };
   }
   return [
     {
@@ -219,10 +221,21 @@ export function remoteTools(
           }
           if (!ctx.callId || !ctx.sessionID)
             throw new Error("Missing native tool-call identity.");
-          const { tools, remote } = await catalog(ctx);
+          const { identity, tools, remote } = await catalog(ctx);
           const descriptor = tools.find((tool) => tool.name === name);
           if (!descriptor)
             throw new Error("Remote operation no longer available.");
+          const schedule = name === "inkbox_schedule_create" ? prepare : undefined;
+          let missing = false;
+          const validate = () => {
+            ctx.abort?.throwIfAborted();
+            if (schedule) deps.scheduleEmail?.signal.throwIfAborted();
+          };
+          if (schedule) {
+            validate();
+            ({ args, missing } = await schedule(args, identity, tools));
+            validate();
+          }
           if (descriptor.annotations?.readOnlyHint !== true) {
             const reached = recipients(name, args);
             if (reached.some((value) => typeof value !== "string"))
@@ -239,11 +252,13 @@ export function remoteTools(
                 JSON.stringify(args),
             });
           }
+          validate();
           const result = await remote.call(name, args, {
             callIdentity: ctx.callId,
             signal: ctx.abort,
+            beforeExecute: validate,
           });
-          return JSON.stringify(result);
+          return JSON.stringify(schedule ? scheduleResult(result, missing) : result);
         },
       },
     },

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerInkbox } from "../extension/index.ts";
+import type { EmailSource } from "../extension/schedule-requester.ts";
 import { isToolEnabled } from "../extension/selection.js";
 import { reminderGuidance } from "./prompts.js";
 import { BACKGROUND_TITLE, PERMISSION_TITLE, permissionRequest } from "./pi-rpc.js";
@@ -37,11 +38,12 @@ export default function gatewayTurn(pi: ExtensionAPI) {
   const turn = JSON.parse(raw) as {
     context: string;
     refreshBackground?: boolean;
+    scheduleEmail?: EmailSource;
     attended: boolean;
     autoAllowedTools: string[];
     profile: Parameters<typeof registerInkbox>[1] | null;
   };
-  const { refreshBackground, ...reusable } = turn;
+  const { refreshBackground, scheduleEmail, ...reusable } = turn;
   saved[SAVED] = JSON.stringify(reusable);
   // Pi passes a request-local copy here. Neither the session nor compaction
   // sees the extra entry. The gateway uses a new process for each delivery.
@@ -71,7 +73,13 @@ export default function gatewayTurn(pi: ExtensionAPI) {
     })) === "allow";
 
   if (turn.profile) {
+    const lifetime = new AbortController();
+    if (scheduleEmail) {
+      pi.on("agent_end", () => lifetime.abort());
+      pi.on("session_shutdown", () => lifetime.abort());
+    }
     registerInkbox(pi, turn.profile, {
+      scheduleEmail: scheduleEmail && { ...scheduleEmail, signal: lifetime.signal },
       // Reading a file to send it is file access, which needs someone to ask.
       localFiles: turn.attended,
       confirm: (ctx, request, signal) =>
@@ -134,7 +142,7 @@ export default function gatewayTurn(pi: ExtensionAPI) {
           new Set(tools?.disable),
         );
       // A Chat process can serve many turns. Refresh the time for each one.
-      reminders = "\n\n" + reminderGuidance(canLookupSchedule);
+      reminders = "\n\n" + reminderGuidance(canLookupSchedule, !!scheduleEmail);
     }
     return {
       systemPrompt: event.systemPrompt + "\n\n" + turn.context + selected + reminders,

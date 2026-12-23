@@ -141,6 +141,18 @@ export function runPiTurn(
     );
     env.INKBOX_PI_TURN = JSON.stringify({
       refreshBackground: Boolean(observe.refreshBackground),
+      // Use the admitted message ID, never the RFC header or the transcript.
+      // Reply-To can make a direct message a group for Pi's approval rules.
+      // The extension independently checks the original To/Cc and reply route.
+      scheduleEmail:
+        process.env.INKBOX_HOSTED_MODE === "1" &&
+        config.localDelivery &&
+        config.identityId &&
+        route.channel === "email"
+          ? route.companion || route.sponsored
+            ? {}
+            : { messageId: route.message, sender: route.sender }
+          : undefined,
       context: analysisOnly
         ? EXTERNAL_CONTEXT
         : systemContext(config, route) +
