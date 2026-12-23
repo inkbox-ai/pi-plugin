@@ -1,3 +1,4 @@
+import { answersEmail, matchesEmailBody } from "../extension/email-receipt.js";
 import { sessionSources } from "./session-sources.js";
 import { persistentConversation } from "./conversation.js";
 import { identityStatus } from "./identity-status.js";
@@ -938,14 +939,24 @@ export function createGatewayRuntime(
           file,
           signal,
           permissionFor(job, route, signal),
-          { placedCall: (callId) => recordCall(callId, route), refreshBackground },
+          {
+            placedCall: (callId) => recordCall(callId, route),
+            refreshBackground,
+            sentEmail(receipt) {
+              if (answersEmail(receipt, route, identity.mailbox?.id))
+                job.sentEmail ??= receipt;
+            },
+          },
         );
         if (signal.aborted) return;
         if (route.channel === "a2a") parseA2AOutcome(answer);
         flush(file);
         flush(dir);
         transaction(() => {
-          sources?.commit(file, route, answer);
+          // A tool may have sent a different body than Pi's final summary.
+          sources?.commit(file, route, matchesEmailBody(job.sentEmail, answer) ? answer : undefined);
+          // Persist the receipt with the reply stage so restart cannot resend.
+          if (job.sentEmail) route.sentEmailId = job.sentEmail.id;
           if (route.channel === "slack" && !route.companion && route.group)
             db.prepare("INSERT OR IGNORE INTO slack_engagement(thread) VALUES(?)").run(route.conversationThread);
           delivery.seen(notes);
@@ -971,8 +982,8 @@ export function createGatewayRuntime(
       );
       return;
     }
-    let result;
-    if (answer.trim() && answer.trim() !== "[SILENT]") {
+    let result = route.sentEmailId ? { id: route.sentEmailId } : undefined;
+    if (!result && answer.trim() && answer.trim() !== "[SILENT]") {
       // The task GET is safe to repeat. Journal the non-idempotent
       // transition only when the sender is ready to submit it.
       let sending = false;
@@ -1050,7 +1061,7 @@ export function createGatewayRuntime(
     // Pi never took up the turn, so nothing can have run: it is queued again,
     // also when the gateway is shutting down. A stopped turn is no longer
     // running and stays stopped.
-    if (error?.started === false)
+    if (!job.sentEmail && error?.started === false)
       db.prepare(
         "UPDATE jobs SET state='queued' WHERE id=? AND state='running'",
       ).run(job.id);
@@ -1073,7 +1084,7 @@ export function createGatewayRuntime(
           route.channel === "a2a"
             ? JSON.stringify({ intent: "fail", text: refusal })
             : refusal,
-          JSON.stringify({ ...route, refused: true }),
+          JSON.stringify({ ...route, refused: true, sentEmailId: job.sentEmail?.id }),
           job.id,
         );
         rmSync(pathFor(job.id), { force: true });

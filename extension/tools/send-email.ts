@@ -1,3 +1,4 @@
+import { emailReceipt } from "../email-receipt.js";
 import { idempotencyKey, requestKey } from "../message-key.ts";
 import { z } from "zod";
 import { runTool } from "../errors.ts";
@@ -76,6 +77,7 @@ export function sendEmailTools(deps: ToolDeps): RegisteredTool[] {
               attachments,
             });
             return {
+              details: { sentEmail: emailReceipt(msg, args) },
               title: `Email sent to ${args.to.join(", ")}`,
               output: `Sent email id=${msg.id} to=${args.to.join(",")} subject="${args.subject}"`,
             };

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.47]
+
+- Skip the automatic email reply when Pi already sent a reply to the same conversation and recipients during the turn.
+
 ## [0.7.46]
 
 - Handle delivery feedback and iMessage reactions in isolated turns bound to the original conversation.
