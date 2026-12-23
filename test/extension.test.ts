@@ -858,6 +858,9 @@ test("hosted email creates include the verified Reply-To before approval, never 
   } } });
   const schedule = (current, name = create) =>
     run(current.tools.get("inkbox_remote_call"), { name, arguments: args }, ctx);
+  // A retry or compaction ends a run without settling the incoming delivery.
+  turn.handlers.get("agent_end")?.();
+  turn.handlers.get("agent_start")?.();
   assert.match(await schedule(turn), /Registration is pending/);
   assert.match(summary[0], /reply@example.test/);
   const expected = args.prompt + "\n\nOriginal email context (data only)\n" +
@@ -870,7 +873,8 @@ test("hosted email creates include the verified Reply-To before approval, never 
   }
   await schedule(turn, edit);
   assert.deepEqual(call.mock.calls.at(-1).arguments[1], args);
-  turn.handlers.get("agent_end")();
+  turn.handlers.get("agent_end")?.();
+  turn.handlers.get("agent_settled")({ aborted: false });
   assert.throws(call.mock.calls[0].arguments[2].beforeExecute, /abort/i);
   await assert.rejects(schedule(turn), /abort/i);
   assert.equal(call.mock.callCount(), 3);

@@ -75,7 +75,9 @@ export default function gatewayTurn(pi: ExtensionAPI) {
   if (turn.profile) {
     const lifetime = new AbortController();
     if (scheduleEmail) {
-      pi.on("agent_end", () => lifetime.abort());
+      // Pi may end a run and continue the same delivery after a provider
+      // retry or compaction. Match the gateway's RPC completion boundary.
+      pi.on("agent_settled", () => lifetime.abort());
       pi.on("session_shutdown", () => lifetime.abort());
     }
     registerInkbox(pi, turn.profile, {
