@@ -14,6 +14,7 @@ import { remoteToolsExclude } from "../cli/config.js";
 import { A2A_RESPONSE_INSTRUCTIONS } from "../extension/a2a-outcome.js";
 
 import { hostProblem, modelFailure } from "./diagnostics.js";
+import { MANAGED_PROVIDER } from "./models.js";
 import { createTurnRpc } from "./pi-rpc.js";
 import { restricted, turnFlags, piEnvironment } from "./preflight.js";
 import { frameInbound, systemContext } from "./prompts.js";
@@ -126,6 +127,9 @@ export function runPiTurn(
     packagePath("./turn-extension.ts"),
     "--session",
     sessionFile,
+    ...(config.managedModel
+      ? ["--provider", MANAGED_PROVIDER, "--model", config.managedModel]
+      : []),
   ];
   return new Promise((resolve, reject) => {
     if (config.projectDirectory)

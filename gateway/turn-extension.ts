@@ -37,6 +37,7 @@ export default function gatewayTurn(pi: ExtensionAPI) {
 
   const turn = JSON.parse(raw) as {
     context: string;
+    modelKey?: string;
     refreshBackground?: boolean;
     scheduleEmail?: EmailSource;
     attended: boolean;
@@ -45,6 +46,9 @@ export default function gatewayTurn(pi: ExtensionAPI) {
   };
   const { refreshBackground, scheduleEmail, ...reusable } = turn;
   saved[SAVED] = JSON.stringify(reusable);
+  // This process serves one scoped turn. Pi reloads the extension after
+  // switching sessions, so repeat the in-memory override on each load.
+  if (turn.modelKey) pi.registerProvider("inkbox", { apiKey: turn.modelKey });
   // Pi passes a request-local copy here. Neither the session nor compaction
   // sees the extra entry. The gateway uses a new process for each delivery.
   if (refreshBackground) {

@@ -7,6 +7,8 @@ export interface GatewayConfig {
   baseUrl: string;
   projectDirectory: string;
   piBin?: string;
+  /** Select this managed model even when resuming an event session. */
+  managedModel?: string;
   slackEnabled?: boolean;
   groupReplyMode?: "auto" | "mention";
   companionResponseMode?: "safe" | "relaxed";
@@ -133,6 +135,14 @@ export function loadConfig(env?: NodeJS.ProcessEnv): ListenerConfig;
 /** Pi provider ID of the managed models. */
 export const MANAGED_PROVIDER: "inkbox";
 
+interface ManagedRoute {
+  id: string;
+  provider: "openai" | "anthropic" | "deepseek" | "openrouter";
+  protocol: "responses" | "messages" | "chat_completions";
+  context_window: number;
+  max_output_tokens: number;
+}
+
 /**
  * Adds a custom Pi provider for a model gateway to `models.json` and selects
  * `model` as Pi's default. `baseUrl` is the gateway's OpenAI-style base, ending in `/v1`.
@@ -140,19 +150,23 @@ export const MANAGED_PROVIDER: "inkbox";
 export function writeManagedModels(options: {
   /** Default: PI_CODING_AGENT_DIR, else ~/.pi/agent. */
   agentDir?: string;
-  provider: "openai" | "anthropic";
+  provider: ManagedRoute["provider"];
   baseUrl: string;
-  apiKey: string;
   models: string[];
   /** Default: the first of `models`. */
   model?: string;
-}): { provider: "inkbox"; model: string };
+} & (
+  | { apiKey: string; routes?: never }
+  /** With catalog routes the proxy key is supplied by the launch environment. */
+  | { routes: ManagedRoute[]; apiKey?: never }
+)): { provider: "inkbox"; model: string };
 
 export interface ChatSpec {
   run_id: string;
   session_id: string;
   prompt: string;
   model: string;
+  model_key?: string;
   options?: { tool_policy?: "ask" | "yolo" };
 }
 
@@ -181,11 +195,12 @@ export interface ChatHost {
   close(): Promise<void>;
 }
 
-/** Chat turns in one long-lived Pi RPC process, one run at a time. */
+/** Chat turns run serially. Scoped credentials use a separate RPC process per turn. */
 export function createChatHost(
   config: GatewayConfig & {
     /** Models a run may select, all from `provider`. */
     models: string[];
+    scoped?: boolean;
     /** Default: MANAGED_PROVIDER. */
     provider?: string;
     /** Appended to Pi's system prompt for every chat turn. */

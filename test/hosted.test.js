@@ -491,3 +491,41 @@ test("hosted diagnostics read the runtime's recent report instead of local webho
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("managed catalog replaces stale models and keeps credentials out of the files", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "inkbox-pi-catalog-"));
+  try {
+    const options = { agentDir, baseUrl: "http://127.0.0.1:9/v1", provider: "anthropic" };
+    const routes = [
+      { id: "sonnet", provider: "anthropic", protocol: "messages", context_window: 200000, max_output_tokens: 8192 },
+      { id: "sol", provider: "openai", protocol: "responses", context_window: 400000, max_output_tokens: 8192 },
+      { id: "flash", provider: "deepseek", protocol: "chat_completions", context_window: 128000, max_output_tokens: 4096 },
+    ];
+    const models = routes.map((route) => route.id);
+    writeManagedModels({ ...options, models, routes });
+    const load = async () => JSON.parse(await readFile(join(agentDir, "models.json"))).providers.inkbox;
+    const managed = await load();
+    assert.equal(managed.apiKey, "$COMPUTERS_PI_GATEWAY_KEY");
+    assert.deepEqual(managed.models.map((entry) => entry.api),
+      ["anthropic-messages", "openai-responses", "openai-completions"]);
+    assert.equal(managed.models[0].baseUrl, "http://127.0.0.1:9");
+    assert.equal(managed.models[1].baseUrl, options.baseUrl);
+    assert.equal(managed.models[1].compat.supportsStrictMode, true);
+    assert.equal(managed.models[2].contextWindow, 128000);
+    assert.equal(managed.models[2].maxTokens, 4096);
+    assert.throws(() => writeManagedModels({
+      ...options, models, routes: [{ ...routes[0], protocol: "responses" }, ...routes.slice(1)],
+    }));
+    assert.throws(() => writeManagedModels({ ...options, models, routes, model: "flash" }));
+    assert.throws(() => writeManagedModels({ ...options, models, routes, apiKey: "unused" }));
+    writeManagedModels({
+      ...options, provider: "openrouter", models: ["or-google-gemini-4-neon"],
+      routes: [{ ...routes[2], provider: "openrouter", id: "or-google-gemini-4-neon" }],
+    });
+    const next = await load();
+    assert.deepEqual(next.models.map((entry) => entry.id), ["or-google-gemini-4-neon"]);
+    assert.equal(next.api, "openai-completions");
+  } finally {
+    await rm(agentDir, { recursive: true, force: true });
+  }
+});
