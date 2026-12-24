@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.48]
+
+- Keep the original reply address for reminders scheduled from a direct email. Keep model selection separate across concurrent chat turns.
+
 ## [0.7.47]
 
 - Skip the automatic email reply when Pi already sent a reply to the same conversation and recipients during the turn.
