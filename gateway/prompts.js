@@ -298,14 +298,17 @@ export function stripMarkdown(text) {
 }
 
 /** Shared by incoming messages and Chat, including scheduled Chat turns. */
-export function reminderGuidance(canLookupSchedule) {
+export function reminderGuidance(canLookupSchedule, incomingEmail = false) {
   const lookup = canLookupSchedule
     ? ' Look up inkbox_remote_tools({name: "inkbox_schedule_create"}). If listed, use inkbox_remote_call with its schema. For one-time reminders use timing.kind "once" and an absolute ISO 8601 at with UTC offset.'
     : "";
+  const recipient = canLookupSchedule && incomingEmail
+    ? 'For “email me”, write “email the original requester” in the scheduled task, never your own address. The plugin attaches the verified reply context when available. Keep explicit third-party recipients and message details. Send nothing for silent tasks. Confirm only after registration, and clarify missing requester context before promising delivery.'
+    : 'For delivery outside Chat, specify the channel, recipient, exact message and a channel send tool.';
   return `# Future reminders
 
 - Current UTC time: ${new Date().toISOString()}. When a scheduled task is already due, carry it out now without scheduling it again.
 - For a future reminder or delayed message, even one due in two minutes, create a durable schedule now.${lookup} If Inkbox scheduling is absent, use another configured durable scheduler only if permitted. Respect approvals and restrictions. Never work around a refusal. If you cannot schedule it, tell the requester "I cannot schedule this reminder" and explain why.
-- Write the task as the action to perform when due, without relative delay wording. For delivery outside Chat, specify the channel, recipient, exact message and a channel send tool. A scheduled Chat reply alone will not deliver it.
+- Write the task as the action to perform when due, without relative delay wording. ${recipient} A scheduled Chat reply alone will not deliver it.
 - Never sleep, wait in this turn, or launch a delayed shell command. The machine can stop or restart. Do not send early. Confirm only after the scheduler reports success.`;
 }

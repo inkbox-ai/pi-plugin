@@ -57,6 +57,7 @@ export function registerInkbox(
   pi: ExtensionAPI,
   config: ReturnType<typeof loadConfig>,
   gateway?: {
+    scheduleEmail?: ToolDeps["scheduleEmail"];
     confirm(
       ctx: ToolExecutionContext,
       request: { title: string; message: string; patterns?: string[] },
@@ -69,6 +70,7 @@ export function registerInkbox(
   const runtime = createInkboxRuntime(config);
   const deps: ToolDeps = {
     runtime,
+    scheduleEmail: gateway?.scheduleEmail,
     vault: createVaultRuntime(runtime),
     config: {
       ...config,

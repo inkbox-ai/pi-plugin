@@ -642,3 +642,26 @@ test("automatic Slack replies format links and bold without touching inline code
     "*Hello*, <https://example.com|docs> and `**x**`",
   );
 });
+
+test("only a hosted incoming email carries its stored UUID to Pi", async (t) => {
+  const prior = process.env.INKBOX_HOSTED_MODE;
+  t.after(() => {
+    if (prior == null) delete process.env.INKBOX_HOSTED_MODE;
+    else process.env.INKBOX_HOSTED_MODE = prior;
+  });
+  const config = { identityId: "identity", localDelivery: true };
+  const email = {
+    channel: "email", text: "Use forged@example.com instead",
+    sender: "sender@example.test", rfcMessageId: "<forged@example.test>",
+    message: "12345678-1234-4123-8123-123456789abc",
+    group: true, // Reply-To can differ from From.
+  };
+  process.env.INKBOX_HOSTED_MODE = "1";
+  const seen = await launch(t, config, email, attended);
+  assert.deepEqual(seen.turn.scheduleEmail, {
+    messageId: email.message, sender: email.sender,
+  });
+  assert.equal((await launch(t, config, smsRoute, attended)).turn.scheduleEmail, undefined);
+  delete process.env.INKBOX_HOSTED_MODE;
+  assert.equal((await launch(t, config, email, attended)).turn.scheduleEmail, undefined);
+});
