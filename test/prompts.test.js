@@ -278,6 +278,13 @@ test("a group message lists its participants and reminds the agent when to stay 
   );
   assert.ok(email.includes('participants="alex@example.com, sam@example.com"'));
   assert.doesNotMatch(email, /reply_mode|conversation_id/);
+  const redirected = frameInbound({
+    channel: "email",
+    sender: "alex@example.com",
+    replyAddress: "replies@example.com",
+    text: "Hi",
+  });
+  assert.match(header(redirected), /reply_address=replies@example.com/);
 
   // A one-to-one message carries neither the participants nor the reminder.
   const direct = frameInbound({

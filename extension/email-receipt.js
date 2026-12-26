@@ -36,8 +36,8 @@ export function answersEmail(receipt, route, mailboxId) {
   // Use the API's resolved thread. An explicit parent can also point to the
   // current message by stored ID or RFC Message-ID even if threading split.
   // A private answer must reference this exact message. A thread match alone could be a side conversation.
-  if (!reply && route.sender && recipients.includes(route.sender.trim().toLowerCase())) {
-    const sender = audience([route.sender]);
+  if (!reply && route.sender) {
+    const sender = audience([route.replyAddress || route.sender]);
     if ([route.message, route.rfcMessageId].some((id) =>
       id && receipt.parent === fingerprint(mailboxId, id, sender))) return true;
   }

@@ -671,6 +671,7 @@ async function messagingSource(route, identity) {
     )
       return false;
     route.replyRecipients = audience;
+    route.replyAddress = recipients.to.length === 1 ? normalized(recipients.to[0]) : undefined;
     // A reply that reaches anyone besides the sender is not a private
     // conversation with them, whatever address the message asked to answer.
     route.group ||=

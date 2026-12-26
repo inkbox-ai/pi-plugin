@@ -129,6 +129,10 @@ test("a sender-only answer must target the current parent, not just the same thr
   const matches = (parent, fields = {}) =>
     answersEmail(emailReceipt({ ...sent, ...fields }, { inReplyToMessageId: parent }), route, "mailbox");
   assert.equal(matches(route.message), true);
+  route.sender = "from@example.test";
+  route.replyAddress = "owner@example.test";
+  assert.equal(matches(route.message), true);
+  assert.equal(matches(route.message, { toAddresses: [route.sender] }), false);
   assert.equal(matches(route.rfcMessageId), true);
   assert.equal(matches("earlier"), false);
   assert.equal(matches(undefined), false);
