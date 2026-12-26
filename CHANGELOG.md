@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.48 (unreleased)
+
+- Recognize a threaded sender-only response to a group email and avoid an additional automatic reply.
+
 ## [0.7.47]
 
 - Skip the automatic email reply when Pi already sent a reply to the same conversation and recipients during the turn.
