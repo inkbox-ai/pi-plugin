@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { RemoteMcp } from "@inkbox/sdk/remote-mcp";
+import { RemoteMcp, type RemoteToolResult } from "@inkbox/sdk/remote-mcp";
 import { z } from "zod";
 import { directReplyReceipt } from "../email-receipt.js";
 import { approveOutbound } from "../permissions.ts";
@@ -74,6 +74,21 @@ const offByDefault = new Set(["access", "vault"]);
 
 function remoteGroup(name: string): string {
   return groups.find(([prefix]) => name.startsWith(prefix))?.[1] ?? "remote";
+}
+
+function emailRejected(result: RemoteToolResult): boolean {
+  const meta = result._meta as { "inkbox/error"?: { code?: string } } | undefined;
+  const code = meta?.["inkbox/error"]?.code;
+  if (code === "forwarded_api_409") {
+    // Other conflicts can mean a send is still in progress.
+    const first = result.content[0] as { text?: string } | undefined;
+    return typeof first?.text === "string" && first.text.startsWith(
+      "Forwarded API request conflicted with current state (upstream_status=409): Reply recipients do not match the selected message."
+    );
+  }
+  return !!code && ["invalid_arguments", "mailbox_not_assigned", "mailbox_inactive",
+    "forwarded_api_400", "forwarded_api_401", "forwarded_api_403", "forwarded_api_404",
+    "forwarded_api_422", "forwarded_api_429"].includes(code);
 }
 
 const addresses = (value: unknown) =>
@@ -250,7 +265,7 @@ export function remoteTools(
           try {
             const result = await remote.call(name, args, options);
             const output = JSON.stringify(result);
-            if (!reply || (!submitted && result.isError)) return output;
+            if (!reply || (result.isError && (!submitted || emailRejected(result)))) return output;
             return { output, details: { directReply: directReplyReceipt(args.message_id, result) } };
           } catch (error) {
             if (!submitted) throw error;

@@ -443,3 +443,21 @@ test("only a submitted direct reply reports uncertain delivery", async (t) => {
   assert.equal(result.details.directReply.id, undefined);
   assert.doesNotMatch(JSON.stringify(result.details), /parent|me@example/);
 });
+
+test("a rejected email can be corrected but an in-progress conflict is uncertain", async (t) => {
+  const { call, execute } = await fixture(t, { catalog: ["inkbox_email_reply"] });
+  const args = { message_id: "parent", approved_recipients: { to: ["me@example.test"] } };
+  for (const text of [
+    "Forwarded API request conflicted with current state (upstream_status=409): Reply recipients do not match the selected message.",
+    "idempotency_in_progress",
+  ]) {
+    const error = { content: [{ type: "text", text }], isError: true, _meta: { "inkbox/error": { code: "forwarded_api_409" } } };
+    execute.mock.mockImplementationOnce(async (_name: string, _args: unknown, options: any) => {
+      options.beforeSubmit();
+      return error;
+    });
+    const result = await call("inkbox_email_reply", args);
+    if (text === "idempotency_in_progress") assert.ok(result.details.directReply.source);
+    else assert.equal(result, JSON.stringify(error));
+  }
+});
