@@ -3,6 +3,7 @@
 ## 0.7.48 (unreleased)
 
 - Recognize a threaded sender-only response to a group email and avoid an additional automatic reply.
+- Preserve the full sender address and Message-ID in email prompts. A direct reply to the current message also suppresses automatic delivery.
 
 ## [0.7.47]
 

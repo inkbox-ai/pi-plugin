@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { answersEmail, emailReceipt, matchesEmailBody } from "../extension/email-receipt.js";
+import { directReplyReceipt, answersEmail, emailReceipt, matchesEmailBody } from "../extension/email-receipt.js";
 import { createGatewayRuntime } from "../gateway/runtime.js";
 import { journalDirectory } from "../gateway/journal.js";
 import { emailFixture } from "./fixtures/peers.js";
@@ -139,3 +139,24 @@ test("a sender-only answer must target the current parent, not just the same thr
   assert.equal(matches(route.message, { toAddresses: ["copy@example.test"] }), false);
   assert.equal(matches(route.message, { status: "failed" }), false);
 });
+
+for (const outcome of ["accepted", "uncertain", "unrelated", "private"]) {
+  test("automatic reply after " + outcome + " email tool call", { timeout: 6000 }, async (t) => {
+    const fixture = await setup(t, (route, observe) => {
+      if (outcome === "private") {
+        observe.sentEmail(emailReceipt(sent, { inReplyToMessageId: route.message }));
+      } else {
+        observe.directReply(directReplyReceipt(outcome === "unrelated" ? "other" : route.message,
+          outcome === "uncertain" ? { isError: true } : { structuredContent: sent }));
+      }
+      return "Final answer.";
+    });
+    const event = fixture.event("work", "owners-chat", "Please answer privately");
+    const source = await fixture.identity.getMessage("work");
+    source.replyAllRecipients.cc = ["copy@example.test"];
+    source.ccAddresses = event.data.message.cc_addresses = ["copy@example.test"];
+    fixture.runtime.acceptVerified(event);
+    await fixture.wait("work", "done");
+    assert.equal(fixture.replies.length, outcome === "unrelated" ? 1 : 0);
+  });
+}

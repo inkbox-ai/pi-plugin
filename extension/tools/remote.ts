@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { RemoteMcp } from "@inkbox/sdk/remote-mcp";
 import { z } from "zod";
+import { directReplyReceipt } from "../email-receipt.js";
 import { approveOutbound } from "../permissions.ts";
 import { isToolEnabled } from "../selection.js";
 import type { RegisteredTool, ToolContext, ToolDeps } from "./types.ts";
@@ -239,11 +240,25 @@ export function remoteTools(
                 JSON.stringify(args),
             });
           }
-          const result = await remote.call(name, args, {
+          let submitted = false;
+          const reply = name === "inkbox_email_reply";
+          const options = {
             callIdentity: ctx.callId,
             signal: ctx.abort,
-          });
-          return JSON.stringify(result);
+            ...(reply ? { beforeSubmit: () => { submitted = true; } } : {}),
+          };
+          try {
+            const result = await remote.call(name, args, options);
+            const output = JSON.stringify(result);
+            if (!reply || (!submitted && result.isError)) return output;
+            return { output, details: { directReply: directReplyReceipt(args.message_id, result) } };
+          } catch (error) {
+            if (!submitted) throw error;
+            return {
+              output: "Email reply delivery is uncertain. Do not send a second reply.",
+              details: { directReply: directReplyReceipt(args.message_id, undefined) },
+            };
+          }
         },
       },
     },

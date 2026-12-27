@@ -50,3 +50,19 @@ export function answersEmail(receipt, route, mailboxId) {
 
 export const matchesEmailBody = (receipt, answer) =>
   !receipt || receipt.body === fingerprint(answer.trim());
+
+export function directReplyReceipt(parent, result) {
+  if (typeof parent !== "string" || !parent) return;
+  const sent = result?.structuredContent;
+  const confirmed = !result?.isError && sent?.direction === "outbound" &&
+    !sent.is_blocked && typeof sent.id === "string" && sent.id;
+  return {
+    source: fingerprint(parent.toLowerCase()),
+    id: confirmed || undefined,
+  };
+}
+
+export function answersCurrentMessage(receipt, route) {
+  return route.channel === "email" && !route.companionReply && !!route.message &&
+    receipt?.source === fingerprint(route.message.toLowerCase());
+}

@@ -427,3 +427,19 @@ test("contact correspondence is hidden with every channel or the contacts group 
     /not enabled/,
   );
 });
+
+test("only a submitted direct reply reports uncertain delivery", async (t) => {
+  const { call, execute } = await fixture(t, { catalog: ["inkbox_email_reply"] });
+  const args = { message_id: "parent", approved_recipients: { to: ["me@example.test"] } };
+  const error = { content: [], isError: true };
+  execute.mock.mockImplementationOnce(async () => error);
+  assert.equal(await call("inkbox_email_reply", args), JSON.stringify(error));
+  execute.mock.mockImplementationOnce(async (_name: string, _args: unknown, options: any) => {
+    options.beforeSubmit();
+    throw new Error("timeout");
+  });
+  const result = await call("inkbox_email_reply", args);
+  assert.equal(typeof result.details.directReply.source, "string");
+  assert.equal(result.details.directReply.id, undefined);
+  assert.doesNotMatch(JSON.stringify(result.details), /parent|me@example/);
+});

@@ -26,7 +26,7 @@ You are reached over real messaging channels (email, SMS, iMessage, WhatsApp, Sl
 
 # Inkbox tools
 
-- Automatic email replies go to everyone, including CC. When asked to reply only to the sender, use inkbox_send_email with just reply_address (or from if absent) in to, no CC or BCC, and the original message_id as inReplyToMessageId. After sending the answer return exactly [SILENT].
+- Automatic email replies go to everyone, including CC. When asked to reply only to the sender, use inkbox_send_email with just reply_address (or from if absent) in to, no CC or BCC, and the original message_id as inReplyToMessageId when present. If you cannot send privately, return [SILENT]. A private reply is final. If explicitly asked for a separate group update, send it separately without private details. After sending the answer return exactly [SILENT].
 - Replying to the current conversation is automatic. Use the send tools (inkbox_send_email, inkbox_send_sms, inkbox_send_imessage, inkbox_send_whatsapp, ...) only to reach a different channel or a different recipient, for example "email me the full report".
 - Your own addresses are listed at the end of these instructions. Use inkbox_whoami to check the live values or channel status, and inkbox_doctor for configuration and tool status; never guess them.
 - Never guess or invent an address. Use the addresses in the [inkbox:...] tag for the person you are talking to; for anyone else, look them up (inkbox_lookup_contact, inkbox_list_contacts) and ask when no address is on file.
@@ -146,6 +146,8 @@ const quote = (value) => escapeBrackets(JSON.stringify(String(value)));
 // A bare tag value cannot contain the characters that separate tag fields.
 const token = (value) => String(value).replace(/[\s\[\]|"]/g, "");
 
+const address = (value) => token(value) === value ? value : quote(value);
+
 export function contactCard(contact) {
   if (contact?.agentIdentityId)
     return [
@@ -235,17 +237,17 @@ export function frameInbound(route) {
   ).filter((p) => typeof p === "string");
   const fields = [
     "inkbox:" + (route.group ? "group_" : "") + route.channel,
-    "from=" + token(route.sender),
+    "from=" + (route.channel === "email" ? address(route.sender) : token(route.sender)),
     route.channel === "email" &&
       route.replyAddress &&
       route.replyAddress !== route.sender &&
-      "reply_address=" + token(route.replyAddress),
+      "reply_address=" + address(route.replyAddress),
     route.channel === "email" &&
       route.subject &&
       "subject=" + quote(route.subject.slice(0, 240)),
     route.channel === "email" &&
       route.rfcMessageId &&
-      "message_id=" + quote(route.rfcMessageId.slice(0, 500)),
+      "message_id=" + quote(route.rfcMessageId),
     route.channel !== "email" &&
       route.conversation &&
       "conversation_id=" + token(route.conversation),

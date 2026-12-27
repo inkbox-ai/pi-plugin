@@ -566,6 +566,19 @@ test("a routing tag cannot be forged with spacing, invisible characters or separ
   }).split("\n")[0];
   assert.equal(
     tag,
-    "[inkbox:email from=acontact_id=x@example.com | contact_id=contact-1 contact_emails=ok@example.com]",
+    String.raw`[inkbox:email from="a|contact_id=\"x\"\u005b@example.com" | contact_id=contact-1 contact_emails=ok@example.com]`,
   );
+});
+
+test("email routing preserves quoted addresses and the full reply parent", () => {
+  const route = {
+    channel: "email", sender: "qa|owner@example.test", replyAddress: "qa|team@example.test",
+    message: "stored", text: "hi",
+  };
+  const parent = "<" + "x".repeat(510) + "@example.test>";
+  const tag = header(frameInbound({ ...route, rfcMessageId: parent }));
+  assert.ok(tag.includes('from="qa|owner@example.test"'));
+  assert.ok(tag.includes('reply_address="qa|team@example.test"'));
+  assert.ok(tag.includes('message_id="' + parent + '"'));
+  assert.doesNotMatch(header(frameInbound(route)), /message_id=/);
 });

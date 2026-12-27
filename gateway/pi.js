@@ -242,6 +242,9 @@ export function runPiTurn(
         event.result?.details?.sentEmail
       )
         observe.sentEmail?.(event.result.details.sentEmail);
+      if (event.type === "tool_execution_end" && event.toolName === "inkbox_remote_call" &&
+          event.result?.details?.directReply)
+        observe.directReply?.(event.result.details.directReply);
       const callId =
         event.type === "tool_execution_end" &&
         event.toolName === "inkbox_place_call" &&
