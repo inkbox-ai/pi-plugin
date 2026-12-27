@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.48 (unreleased)
+
+- Recognize a threaded sender-only response to a group email and avoid an additional automatic reply.
+- Preserve the full sender address and Message-ID in email prompts. A direct reply to the current message also suppresses automatic delivery.
+- Retry a corrected email after a confirmed rejection. An uncertain send still suppresses automatic follow-ups.
+
 ## [0.7.47]
 
 - Skip the automatic email reply when Pi already sent a reply to the same conversation and recipients during the turn.

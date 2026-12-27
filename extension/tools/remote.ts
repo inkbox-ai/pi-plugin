@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { RemoteMcp } from "@inkbox/sdk/remote-mcp";
+import { RemoteMcp, type RemoteToolResult } from "@inkbox/sdk/remote-mcp";
 import { z } from "zod";
+import { directReplyReceipt, messageKey } from "../email-receipt.js";
 import { approveOutbound } from "../permissions.ts";
 import { isToolEnabled } from "../selection.js";
 import type { RegisteredTool, ToolContext, ToolDeps } from "./types.ts";
@@ -75,6 +76,21 @@ function remoteGroup(name: string): string {
   return groups.find(([prefix]) => name.startsWith(prefix))?.[1] ?? "remote";
 }
 
+function emailRejected(result: RemoteToolResult): boolean {
+  const meta = result._meta as { "inkbox/error"?: { code?: string } } | undefined;
+  const code = meta?.["inkbox/error"]?.code;
+  if (code === "forwarded_api_409") {
+    // Other conflicts can mean a send is still in progress.
+    const first = result.content[0] as { text?: string } | undefined;
+    return typeof first?.text === "string" && first.text.startsWith(
+      "Forwarded API request conflicted with current state (upstream_status=409): Reply recipients do not match the selected message."
+    );
+  }
+  return !!code && ["invalid_arguments", "temporarily_unavailable", "mailbox_not_assigned", "mailbox_inactive",
+    "forwarded_api_400", "forwarded_api_401", "forwarded_api_403", "forwarded_api_404",
+    "forwarded_api_422", "forwarded_api_429"].includes(code);
+}
+
 const addresses = (value: unknown) =>
   value && typeof value === "object"
     ? Object.values(value).flatMap((list) => (Array.isArray(list) ? list : []))
@@ -121,6 +137,7 @@ export function remoteTools(
   localTools: RegisteredTool[],
   selection: { enable: string[]; disable: string[] },
 ): RegisteredTool[] {
+  const pendingReplies = new Set<string>();
   const enable = new Set(selection.enable);
   const disable = new Set(selection.disable);
   const excluded = new Set(deps.config.remoteToolsExclude ?? []);
@@ -239,11 +256,39 @@ export function remoteTools(
                 JSON.stringify(args),
             });
           }
-          const result = await remote.call(name, args, {
-            callIdentity: ctx.callId,
-            signal: ctx.abort,
-          });
-          return JSON.stringify(result);
+          let submitted = false;
+          const key = name === "inkbox_email_reply" && typeof args.message_id === "string"
+            ? JSON.stringify([ctx.sessionID, messageKey(args.message_id)]) : undefined;
+          const uncertain = "Email reply delivery is uncertain. Do not send a second reply.";
+          const beforeSubmit = () => {
+            if (!key) return;
+            if (pendingReplies.has(key)) throw new Error(uncertain);
+            pendingReplies.add(key);
+            submitted = true;
+          };
+          try {
+            const result = await remote.call(name, args, {
+              callIdentity: ctx.callId,
+              signal: ctx.abort,
+              ...(key ? { beforeSubmit } : {}),
+            });
+            const output = JSON.stringify(result);
+            if (!key || (!submitted && result.isError)) return output;
+            const receipt = directReplyReceipt(args.message_id, result);
+            if (result.isError && emailRejected(result)) {
+              pendingReplies.delete(key);
+              if (args.reply_all === true) return output;
+              return { output, details: { directReply: { ...receipt, rejected: true } } };
+            }
+            if (receipt?.id) pendingReplies.delete(key);
+            return { output: receipt?.id ? output : uncertain, details: { directReply: receipt } };
+          } catch (error) {
+            if (!submitted) throw error;
+            return {
+              output: uncertain,
+              details: { directReply: directReplyReceipt(args.message_id, undefined) },
+            };
+          }
         },
       },
     },
