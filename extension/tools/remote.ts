@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { RemoteMcp, type RemoteToolResult } from "@inkbox/sdk/remote-mcp";
 import { z } from "zod";
-import { directReplyReceipt } from "../email-receipt.js";
+import { directReplyReceipt, messageKey } from "../email-receipt.js";
 import { approveOutbound } from "../permissions.ts";
 import { isToolEnabled } from "../selection.js";
 import type { RegisteredTool, ToolContext, ToolDeps } from "./types.ts";
@@ -86,7 +86,7 @@ function emailRejected(result: RemoteToolResult): boolean {
       "Forwarded API request conflicted with current state (upstream_status=409): Reply recipients do not match the selected message."
     );
   }
-  return !!code && ["invalid_arguments", "mailbox_not_assigned", "mailbox_inactive",
+  return !!code && ["invalid_arguments", "temporarily_unavailable", "mailbox_not_assigned", "mailbox_inactive",
     "forwarded_api_400", "forwarded_api_401", "forwarded_api_403", "forwarded_api_404",
     "forwarded_api_422", "forwarded_api_429"].includes(code);
 }
@@ -137,6 +137,7 @@ export function remoteTools(
   localTools: RegisteredTool[],
   selection: { enable: string[]; disable: string[] },
 ): RegisteredTool[] {
+  const pendingReplies = new Set<string>();
   const enable = new Set(selection.enable);
   const disable = new Set(selection.disable);
   const excluded = new Set(deps.config.remoteToolsExclude ?? []);
@@ -256,21 +257,35 @@ export function remoteTools(
             });
           }
           let submitted = false;
-          const reply = name === "inkbox_email_reply";
-          const options = {
-            callIdentity: ctx.callId,
-            signal: ctx.abort,
-            ...(reply ? { beforeSubmit: () => { submitted = true; } } : {}),
+          const key = name === "inkbox_email_reply" && typeof args.message_id === "string"
+            ? JSON.stringify([ctx.sessionID, messageKey(args.message_id)]) : undefined;
+          const uncertain = "Email reply delivery is uncertain. Do not send a second reply.";
+          const beforeSubmit = () => {
+            if (!key) return;
+            if (pendingReplies.has(key)) throw new Error(uncertain);
+            pendingReplies.add(key);
+            submitted = true;
           };
           try {
-            const result = await remote.call(name, args, options);
+            const result = await remote.call(name, args, {
+              callIdentity: ctx.callId,
+              signal: ctx.abort,
+              ...(key ? { beforeSubmit } : {}),
+            });
             const output = JSON.stringify(result);
-            if (!reply || (result.isError && (!submitted || emailRejected(result)))) return output;
-            return { output, details: { directReply: directReplyReceipt(args.message_id, result) } };
+            if (!key || (!submitted && result.isError)) return output;
+            const receipt = directReplyReceipt(args.message_id, result);
+            if (result.isError && emailRejected(result)) {
+              pendingReplies.delete(key);
+              if (args.reply_all === true) return output;
+              return { output, details: { directReply: { ...receipt, rejected: true } } };
+            }
+            if (receipt?.id) pendingReplies.delete(key);
+            return { output: receipt?.id ? output : uncertain, details: { directReply: receipt } };
           } catch (error) {
             if (!submitted) throw error;
             return {
-              output: "Email reply delivery is uncertain. Do not send a second reply.",
+              output: uncertain,
               details: { directReply: directReplyReceipt(args.message_id, undefined) },
             };
           }

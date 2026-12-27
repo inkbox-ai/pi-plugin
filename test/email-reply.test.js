@@ -140,10 +140,12 @@ test("a sender-only answer must target the current parent, not just the same thr
   assert.equal(matches(route.message, { status: "failed" }), false);
 });
 
-for (const outcome of ["accepted", "uncertain", "unrelated", "private"]) {
+for (const outcome of ["accepted", "uncertain", "unrelated", "rejected", "private"]) {
   test("automatic reply after " + outcome + " email tool call", { timeout: 6000 }, async (t) => {
     const fixture = await setup(t, (route, observe) => {
-      if (outcome === "private") {
+      if (outcome === "rejected") {
+        observe.directReply({ ...directReplyReceipt(route.message, { isError: true }), rejected: true });
+      } else if (outcome === "private") {
         observe.sentEmail(emailReceipt(sent, { inReplyToMessageId: route.message }));
       } else {
         observe.directReply(directReplyReceipt(outcome === "unrelated" ? "other" : route.message,

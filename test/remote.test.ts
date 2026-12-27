@@ -442,6 +442,8 @@ test("only a submitted direct reply reports uncertain delivery", async (t) => {
   assert.equal(typeof result.details.directReply.source, "string");
   assert.equal(result.details.directReply.id, undefined);
   assert.doesNotMatch(JSON.stringify(result.details), /parent|me@example/);
+  execute.mock.mockImplementationOnce(async (_name: string, _args: unknown, options: any) => options.beforeSubmit());
+  await assert.rejects(call("inkbox_email_reply", args), /Do not send/);
 });
 
 test("a rejected email can be corrected but an in-progress conflict is uncertain", async (t) => {
@@ -458,6 +460,24 @@ test("a rejected email can be corrected but an in-progress conflict is uncertain
     });
     const result = await call("inkbox_email_reply", args);
     if (text === "idempotency_in_progress") assert.ok(result.details.directReply.source);
-    else assert.equal(result, JSON.stringify(error));
+    else assert.equal(result.details.directReply.rejected, true);
   }
+});
+
+test("overload allows a corrected group reply but a pending send holds alternate UUIDs", async (t) => {
+  const { call, execute } = await fixture(t, { catalog: ["inkbox_email_reply"] });
+  const parent = "12345678-aaaa-4bbb-bbbb-123456789abc";
+  const args = { message_id: parent, reply_all: true };
+  const error = { isError: true, content: [], _meta: { "inkbox/error": { code: "temporarily_unavailable" } } };
+  execute.mock.mockImplementationOnce(async (_: string, _args: unknown, options: any) => {
+    options.beforeSubmit();
+    return error;
+  });
+  assert.equal(await call("inkbox_email_reply", args), JSON.stringify(error));
+  execute.mock.mockImplementation(async (_: string, _args: unknown, options: any) => {
+    options.beforeSubmit();
+    throw new Error("timeout");
+  });
+  assert.match((await call("inkbox_email_reply", args)).output, /uncertain/);
+  await assert.rejects(call("inkbox_email_reply", { message_id: parent.replaceAll("-", "") }), /Do not send/);
 });

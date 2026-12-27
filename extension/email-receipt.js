@@ -51,18 +51,25 @@ export function answersEmail(receipt, route, mailboxId) {
 export const matchesEmailBody = (receipt, answer) =>
   !receipt || receipt.body === fingerprint(answer.trim());
 
+export function messageKey(id) {
+  const value = id.toLowerCase();
+  const compact = value.replace(/^urn:uuid:/, "").replace(/^\{(.+)\}$/, "$1");
+  return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(compact)
+    ? compact.replaceAll("-", "") : value;
+}
+
 export function directReplyReceipt(parent, result) {
   if (typeof parent !== "string" || !parent) return;
   const sent = result?.structuredContent;
   const confirmed = !result?.isError && sent?.direction === "outbound" &&
     !sent.is_blocked && typeof sent.id === "string" && sent.id;
   return {
-    source: fingerprint(parent.toLowerCase()),
+    source: fingerprint(messageKey(parent)),
     id: confirmed || undefined,
   };
 }
 
 export function answersCurrentMessage(receipt, route) {
   return route.channel === "email" && !route.companionReply && !!route.message &&
-    receipt?.source === fingerprint(route.message.toLowerCase());
+    receipt?.source === fingerprint(messageKey(route.message));
 }

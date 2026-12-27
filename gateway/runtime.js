@@ -945,6 +945,7 @@ export function createGatewayRuntime(
             directReply(receipt) {
               if (!answersCurrentMessage(receipt, route)) return;
               if (receipt.id) job.sentEmail ??= receipt;
+              else if (receipt.rejected) job.privateReplyRejected = true;
               else job.uncertainReply = true;
             },
             sentEmail(receipt) {
@@ -954,7 +955,7 @@ export function createGatewayRuntime(
           },
         );
         if (signal.aborted) return;
-        if (job.uncertainReply && !job.sentEmail) answer = "[SILENT]";
+        if ((job.uncertainReply || job.privateReplyRejected) && !job.sentEmail) answer = "[SILENT]";
         if (route.channel === "a2a") parseA2AOutcome(answer);
         flush(file);
         flush(dir);
