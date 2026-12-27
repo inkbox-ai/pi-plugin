@@ -1,8 +1,14 @@
 # Changelog
 
-## [0.7.48]
+## [0.7.49]
 
 - Keep the original reply address for reminders scheduled from a direct email. Keep model selection separate across concurrent chat turns.
+
+## 0.7.48 (unreleased)
+
+- Recognize a threaded sender-only response to a group email and avoid an additional automatic reply.
+- Preserve the full sender address and Message-ID in email prompts. A direct reply to the current message also suppresses automatic delivery.
+- Retry a corrected email after a confirmed rejection. An uncertain send still suppresses automatic follow-ups.
 
 ## [0.7.47]
 

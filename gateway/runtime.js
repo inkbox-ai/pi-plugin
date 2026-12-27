@@ -1,4 +1,4 @@
-import { answersEmail, matchesEmailBody } from "../extension/email-receipt.js";
+import { answersCurrentMessage, answersEmail, matchesEmailBody } from "../extension/email-receipt.js";
 import { sessionSources } from "./session-sources.js";
 import { persistentConversation } from "./conversation.js";
 import { identityStatus } from "./identity-status.js";
@@ -942,6 +942,12 @@ export function createGatewayRuntime(
           {
             placedCall: (callId) => recordCall(callId, route),
             refreshBackground,
+            directReply(receipt) {
+              if (!answersCurrentMessage(receipt, route)) return;
+              if (receipt.id) job.sentEmail ??= receipt;
+              else if (receipt.rejected) job.privateReplyRejected = true;
+              else job.uncertainReply = true;
+            },
             sentEmail(receipt) {
               if (answersEmail(receipt, route, identity.mailbox?.id))
                 job.sentEmail ??= receipt;
@@ -949,6 +955,7 @@ export function createGatewayRuntime(
           },
         );
         if (signal.aborted) return;
+        if ((job.uncertainReply || job.privateReplyRejected) && !job.sentEmail) answer = "[SILENT]";
         if (route.channel === "a2a") parseA2AOutcome(answer);
         flush(file);
         flush(dir);
@@ -1061,7 +1068,7 @@ export function createGatewayRuntime(
     // Pi never took up the turn, so nothing can have run: it is queued again,
     // also when the gateway is shutting down. A stopped turn is no longer
     // running and stays stopped.
-    if (!job.sentEmail && error?.started === false)
+    if (!job.sentEmail && !job.uncertainReply && error?.started === false)
       db.prepare(
         "UPDATE jobs SET state='queued' WHERE id=? AND state='running'",
       ).run(job.id);
@@ -1075,7 +1082,7 @@ export function createGatewayRuntime(
     );
     recordFailure(job.id, attempts + 1, category, error?.detail);
     // A refusal for account reasons cannot succeed on retry; tell the sender why.
-    const refusal = ["queued", "running"].includes(state) && error?.refusal;
+    const refusal = !job.uncertainReply && ["queued", "running"].includes(state) && error?.refusal;
     if (typeof refusal === "string") {
       const route = JSON.parse(job.payload);
       const destination = (route.replyVia ?? route).channel;
