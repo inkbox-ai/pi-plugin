@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: 0.7.63
-        version: 0.7.63
+        specifier: 0.7.64
+        version: 0.7.64
       zod:
         specifier: ^4.1.8
         version: 4.6.7
@@ -322,8 +322,8 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@inkbox/sdk@0.7.63':
-    resolution: {integrity: sha512-bYlRrqPyYXccqkWeqcTFCxhcVlYeJlLEZX225YzLNCEgw+XYGEdSLjDR3zB7DTU9GgZ3N+rjVhLszrk5rOWqhw==}
+  '@inkbox/sdk@0.7.64':
+    resolution: {integrity: sha512-5rmv8zqMARP5c7Zpm8aL67XuidZfIQ2YdSzM24GaUzhk63e/6arc6s9+f5scZ8a//oHJKP4SxK8doaCSqtmlzQ==}
     engines: {node: '>=22'}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
@@ -800,8 +800,8 @@ packages:
   undici-types@7.24.6:
     resolution: {integrity: sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==}
 
-  undici@7.30.2:
-    resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
 
   undici@8.12.4:
@@ -1218,7 +1218,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@inkbox/sdk@0.7.63':
+  '@inkbox/sdk@0.7.64':
     dependencies:
       '@peculiar/x509': 2.2.0
       ajv: 8.20.0
@@ -1226,7 +1226,7 @@ snapshots:
       proxy-from-env: 2.1.0
       reflect-metadata: 0.2.2
       socks: 2.8.11
-      undici: 7.30.2
+      undici: 7.30.5
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
@@ -1736,7 +1736,7 @@ snapshots:
 
   undici-types@7.24.6: {}
 
-  undici@7.30.2: {}
+  undici@7.30.5: {}
 
   undici@8.12.4: {}
 
