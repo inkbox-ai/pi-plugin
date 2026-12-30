@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.50]
+
+Require Inkbox SDK 0.7.67 for consistent SMS consent errors and model selection.
+
 ## [0.7.49]
 
 - Keep the original reply address for reminders scheduled from a direct email. Keep model selection separate across concurrent chat turns.
