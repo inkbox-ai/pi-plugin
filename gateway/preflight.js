@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
+import { MANAGED_PROVIDER } from "./models.js";
 import { hostProblem } from "./diagnostics.js";
 
 const exec = promisify(execFile);
@@ -29,7 +30,7 @@ export function piEnvironment() {
 
 // Resolve the *selected* model in an isolated session. Listing all available
 // models is insufficient and sending a test prompt would incur model usage.
-async function selectedProvider(binary, cwd, env) {
+async function selectedProvider(binary, cwd, env, managedModel) {
   const child = spawn(
     binary,
     ["--mode", "rpc", "--no-session", "--no-tools", ...restricted],
@@ -64,7 +65,8 @@ async function selectedProvider(binary, cwd, env) {
           !record.success ||
           !model?.id ||
           typeof model.provider !== "string" ||
-          !model.provider
+          !model.provider ||
+          (managedModel && (model.provider !== MANAGED_PROVIDER || model.id !== managedModel))
         )
           reject(hostProblem("pi-model"));
         else resolve(model.provider);
@@ -89,7 +91,7 @@ export async function checkPiModel(config) {
   const binary = config.piBin || "pi",
     env = piEnvironment(),
     cwd = config.projectDirectory;
-  const provider = await selectedProvider(binary, cwd, env);
+  const provider = await selectedProvider(binary, cwd, env, config.managedModel);
   try {
     // Pi prints only readiness; never request the credential itself.
     const { stdout } = await exec(

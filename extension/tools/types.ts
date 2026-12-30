@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
 import type { InkboxRuntime } from "../client.ts";
+import type { EmailSource } from "../schedule-requester.ts";
 import type { VaultRuntime } from "../vault.ts";
 
 export interface ToolContext {
@@ -16,6 +17,7 @@ export interface ToolContext {
 }
 export interface ToolDeps {
   runtime: InkboxRuntime;
+  scheduleEmail?: EmailSource & { signal: AbortSignal };
   vault: VaultRuntime;
   config: {
     home: string;

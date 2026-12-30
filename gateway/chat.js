@@ -27,7 +27,7 @@ const textOf = (message) =>
     .join("");
 
 /**
- * Runs chat turns in one long-lived `pi --mode rpc` process. Runs are taken
+ * Runs chat turns with `pi --mode rpc`. Runs are taken
  * one at a time; each resumes the Pi session kept for its `session_id`.
  * Events, approvals and cancellation follow the hosted chat contract.
  */
@@ -62,6 +62,8 @@ class ChatHost {
       typeof spec.session_id !== "string" ||
       typeof spec.prompt !== "string" ||
       !this.config.models.includes(spec.model) ||
+      ((this.config.scoped || spec.model_key !== undefined) &&
+        (typeof spec.model_key !== "string" || !/^[A-Za-z0-9_-]+$/.test(spec.model_key))) ||
       this.runs.size >= 128 ||
       [...this.runs.values()].some(
         (run) => !run.done && run.spec.session_id === spec.session_id,
@@ -85,7 +87,8 @@ class ChatHost {
       .catch(() => {
         run.failed = true;
       })
-      .finally(() => {
+      .finally(async () => {
+        if (run.spec.model_key) await this.stopChild();
         if (this.active === run) this.active = undefined;
         run.done = true;
         run.requests.clear();
@@ -95,7 +98,8 @@ class ChatHost {
 
   async execute(run) {
     if (run.cancelled) return;
-    this.ensure();
+    if (run.spec.model_key) await this.stopChild();
+    this.ensure(run.spec.model_key);
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const file = join(
       this.directory,
@@ -134,10 +138,13 @@ class ChatHost {
     if (stop !== "stop") run.failed = true;
   }
 
-  ensure() {
+  ensure(modelKey) {
     if (this.child) return;
     const env = piEnvironment();
+    // A scoped child must never fall back to the event credential.
+    if (modelKey) delete env.COMPUTERS_PI_GATEWAY_KEY;
     env.INKBOX_PI_TURN = JSON.stringify({
+      modelKey,
       context: this.config.instructions ?? "",
       attended: true,
       autoAllowedTools:
@@ -433,6 +440,10 @@ class ChatHost {
     this.closed = true;
     for (const id of this.runs.keys()) await this.cancel(id).catch(() => {});
     await Promise.allSettled([...this.runs.values()].map((run) => run.task));
+    await this.stopChild();
+  }
+
+  async stopChild() {
     const child = this.child;
     if (!child) return;
     // Pi ends the commands it started when its input closes.

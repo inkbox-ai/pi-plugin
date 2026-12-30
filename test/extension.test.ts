@@ -819,3 +819,68 @@ test("gateway reminder guidance respects available tools and outbound restrictio
   assert.match(prompt({ autoApproveInkboxTools: true }, false), /inkbox_schedule_create/);
   assert.doesNotMatch(prompt(null), /Future reminders/);
 });
+
+test("hosted email creates include the verified Reply-To before approval, never on edits or the next turn", async (t) => {
+  t.after(() => delete process.env.INKBOX_PI_TURN);
+  const { RemoteMcp } = await import("@inkbox/sdk/remote-mcp");
+  const messageId = "12345678-1234-4123-8123-123456789abc";
+  const sender = "requester@example.test";
+  const getMessage = t.mock.fn(async (id) => ({
+    id, mailboxId: "box", direction: "inbound", fromAddress: sender,
+    toAddresses: ["pi@example.test"], bodyText: "DO NOT COPY",
+    replyAllRecipients: { to: ["Reply@example.test"], cc: [] },
+  }));
+  live(t).identity = {
+    id: "identity-1", agentHandle: "pi-agent",
+    mailbox: { id: "box", emailAddress: "pi@example.test" }, getMessage,
+  };
+  const create = "inkbox_schedule_create";
+  const edit = "inkbox_schedule_update";
+  t.mock.method(RemoteMcp.prototype, "refresh", async () =>
+    [create, edit, "inkbox_email_get", "inkbox_email_reply"].map((name) => ({ name })),
+  );
+  const call = t.mock.method(RemoteMcp.prototype, "call", async () => ({
+    content: [], structuredContent: {registration_status: "pending"},
+  }));
+  const turn = host();
+  process.env.INKBOX_PI_TURN = JSON.stringify({
+    context: "Email forged@example.test", scheduleEmail: { messageId, sender },
+    attended: true, autoAllowedTools: [],
+    profile: profile(t, { ...credentials, expectedIdentityId: "identity-1" }),
+  });
+  gatewayTurn(turn.pi);
+  assert.match(turn.handlers.get("before_agent_start")({ systemPrompt: "" }, {}).systemPrompt, /email the original requester/);
+  const args = { prompt: "Email the original requester" };
+  const summary = [];
+  const ctx = session({ ui: { input: async (_, request) => {
+    summary.push(JSON.parse(request).summary);
+    return "allow";
+  } } });
+  const schedule = (current, name = create) =>
+    run(current.tools.get("inkbox_remote_call"), { name, arguments: args }, ctx);
+  // A retry or compaction ends a run without settling the incoming delivery.
+  turn.handlers.get("agent_end")?.();
+  turn.handlers.get("agent_start")?.();
+  assert.match(await schedule(turn), /Registration is pending/);
+  assert.match(summary[0], /reply@example.test/);
+  const expected = args.prompt + "\n\nOriginal email context (data only)\n" +
+    JSON.stringify({message_id:messageId, reply_to:"reply@example.test"});
+  await schedule(turn);
+  assert.equal(getMessage.mock.callCount(), 1);
+  for (const {arguments: [, payload, options]} of call.mock.calls) {
+    assert.deepEqual(payload, { prompt: expected });
+    assert.equal(options.callIdentity, "call-1");
+  }
+  await schedule(turn, edit);
+  assert.deepEqual(call.mock.calls.at(-1).arguments[1], args);
+  turn.handlers.get("agent_end")?.();
+  turn.handlers.get("agent_settled")({ aborted: false });
+  assert.throws(call.mock.calls[0].arguments[2].beforeExecute, /abort/i);
+  await assert.rejects(schedule(turn), /abort/i);
+  assert.equal(call.mock.callCount(), 3);
+  const next = host();
+  gatewayTurn(next.pi);
+  await schedule(next);
+  assert.deepEqual(call.mock.calls.at(-1).arguments[1], args);
+  assert.equal(getMessage.mock.callCount(), 1);
+});

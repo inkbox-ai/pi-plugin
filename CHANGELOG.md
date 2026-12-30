@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.49]
+
+- Keep the original reply address for reminders scheduled from a direct email. Keep model selection separate across concurrent chat turns.
+
 ## 0.7.48 (unreleased)
 
 - Recognize a threaded sender-only response to a group email and avoid an additional automatic reply.
